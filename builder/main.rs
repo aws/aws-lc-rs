@@ -1857,6 +1857,7 @@ fn invoke_external_bindgen(
         sym_prefix = if target_os().to_lowercase() == "macos"
             || target_os().to_lowercase() == "ios"
             || target_os().to_lowercase() == "tvos"
+            || target_os().to_lowercase() == "visionos"
             || (target_os().to_lowercase() == "windows" && target_arch() == "x86")
         {
             format!("_{prefix_str}_")

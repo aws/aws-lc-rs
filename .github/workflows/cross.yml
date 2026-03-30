@@ -373,6 +373,27 @@ jobs:
       - name: tvOS Simulator Runner
         run: ./scripts/ci/tvos-simulator-runner.sh
 
+  aws-lc-rs-visionos-aarch64:
+    if: github.repository_owner == 'aws'
+    name: visionOS aarch64 cross-platform build
+    runs-on: macos-latest
+    env:
+      VISIONOS_FORCE_TEST: 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: "recursive"
+      - run: |
+          brew install llvm
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install nightly --profile minimal --component rust-src --no-self-update
+          rustup default nightly
+      - name: Install bash, coreutils
+        run: brew install bash coreutils
+      - name: visionOS Simulator Runner
+        run: ./scripts/ci/visionos-simulator-runner.sh
+
   aws-lc-rs-ios-x86_64:
     if: github.repository_owner == 'aws'
     name: iOS x86-64 cross-platform build

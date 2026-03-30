@@ -408,9 +408,19 @@ fn test_resolve_library_explicit_pref_satisfied() {
     let _env = setup_test_env();
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("libcrypto.a"), b"").unwrap();
-    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "tvos")))]
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    )))]
     std::fs::write(temp.path().join("libcrypto.so"), b"").unwrap();
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    ))]
     std::fs::write(temp.path().join("libcrypto.dylib"), b"").unwrap();
 
     let resolved = resolve_library(
@@ -439,9 +449,19 @@ fn test_resolve_library_explicit_pref_unsatisfied_is_hard_error() {
 
     // Static requested, only dynamic present.
     let temp = tempfile::tempdir().unwrap();
-    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "tvos")))]
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    )))]
     std::fs::write(temp.path().join("libcrypto.so"), b"").unwrap();
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    ))]
     std::fs::write(temp.path().join("libcrypto.dylib"), b"").unwrap();
     let Err(err) = resolve_library(
         temp.path(),
