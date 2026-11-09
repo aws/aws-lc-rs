@@ -33,15 +33,27 @@ fn main() {
 fn build_and_link(links: &str, target_name: &str) {
     let links = links.to_uppercase();
 
+    // Whether the archive defines every AWS-LC symbol, or only what the
+    // universal bindings reach. Only a plain aws-lc-rs dependency gets the
+    // reduced archive, and only when the cc builder makes it; a shared library
+    // comes from CMake.
+    let reduced = cfg!(feature = "aws-lc-rs")
+        && !cfg!(feature = "aws-lc-rs-native-link")
+        && !cfg!(feature = "aws-lc-rs-fips")
+        && env(format!("DEP_{links}_LINK_KIND")) == "static";
+    let libcrypto_full = env(format!("DEP_{links}_LIBCRYPTO_FULL"));
+    assert_eq!(
+        libcrypto_full,
+        if reduced { "0" } else { "1" },
+        "unexpected exported libcrypto_full"
+    );
+
     // ensure that the include path is exported and set up correctly
-    let mut build = cc::Build::new();
-    build
+    cc::Build::new()
         .include(env(format!("DEP_{links}_INCLUDE")))
-        .file("src/testing.c");
-    if cfg!(feature = "aws-lc-rs-native-link") {
-        build.define("LINKS_TESTING_NATIVE_LINK", None);
-    }
-    build.compile(&format!("testing_{target_name}"));
+        .define("LINKS_TESTING_FULL_LIBCRYPTO", libcrypto_full.as_str())
+        .file("src/testing.c")
+        .compile(&format!("testing_{target_name}"));
 
     // make sure the root was exported
     let root = env(format!("DEP_{links}_ROOT"));

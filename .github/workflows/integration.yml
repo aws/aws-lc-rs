@@ -166,8 +166,9 @@ jobs:
           - { os: windows-latest, features: aws-lc-rs-fips, linkage: dynamic }
           - { os: windows-latest, features: aws-lc-fips-sys, linkage: dynamic }
           - { os: windows-latest, features: aws-lc-fips-sys-ssl, linkage: dynamic }
-          # `native-link` only affects the static cc build; dynamic builds come
-          # from CMake, which always compiles all of libcrypto.
+          # Dynamic builds come from CMake, which always compiles the full
+          # libcrypto; only the static cc build has a reduced archive for
+          # `native-link` to restore.
           - { features: aws-lc-rs-native-link, linkage: dynamic }
         include:
           # MinGW dynamic builds produce `lib*.dll.a` import libraries;

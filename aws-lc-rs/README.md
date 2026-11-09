@@ -114,8 +114,8 @@ by enabling this feature, it is enabled for all crates within the same build.
 
 For crates whose C code links AWS-LC's libcrypto through this crate, using the `DEP_AWS_LC_RS_*`
 variables that Cargo passes to the build scripts of direct dependents. This feature guarantees that
-libcrypto provides all of AWS-LC's functions. Without it, C code should only rely on the functions
-that *aws-lc-rs* itself uses; a future release may leave out the rest. It does not change the Rust API.
+libcrypto provides all of AWS-LC's functions. Without it, the build may leave out those that
+*aws-lc-rs* does not use, such as X.509, to save compile time. It does not change the Rust API.
 
 This feature enables `aws-lc-sys?/all-bindings`. On platforms *without* pre-generated bindings for
 the selected target, `bindgen` is invoked at build time, which requires `libclang` to be installed in
