@@ -210,13 +210,98 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! # SSH Key Derivation Function (SSHKDF)
+//!
+//! [`sshkdf`] provides an implementation of the key derivation function of the SSH transport layer
+//! protocol, which is defined in section 7.2 of [RFC 4253](https://www.rfc-editor.org/rfc/rfc4253#section-7.2).
+//! It should only be used by SSH implementations.
+//!
+//! An SSH key exchange produces a shared secret and an exchange hash. Each direction of the connection
+//! then derives an initial IV, an encryption key and an integrity key from them. A [`SshkdfKeyType`]
+//! identifies which of these six values is derived.
+//!
+//! ## Example: Deriving the client to server IV and encryption key with SHA-256
+//!
+//! ```rust
+//! # use std::error::Error;
+//! use aws_lc_rs::kdf::{
+//!         get_sshkdf_algorithm, sshkdf, SshkdfAlgorithm, SshkdfAlgorithmId, SshkdfKeyType,
+//!     };
+//!
+//! # fn main() -> Result<(), Box<dyn Error>> {
+//! use aws_lc_rs::error::Unspecified;
+//!
+//! // The shared secret must be encoded as it was to compute the exchange hash. Here it is an
+//! // `mpint`: a 4-byte length followed by the value.
+//! let shared_secret: &[u8] = &[
+//!     0x00, 0x00, 0x00, 0x20, 0x60, 0x43, 0xee, 0xcb, 0xa9, 0x66, 0x41, 0xf2, 0x08, 0x9e, 0x6e,
+//!     0x30, 0x45, 0xd5, 0xfb, 0xc0, 0x29, 0xc6, 0x86, 0x2e, 0xab, 0xbf, 0x37, 0xce, 0xd1, 0xd6,
+//!     0x2a, 0x76, 0xd9, 0x66, 0x51, 0x94,
+//! ];
+//!
+//! let exchange_hash: &[u8] = &[
+//!     0x95, 0xad, 0x47, 0x5e, 0x34, 0x05, 0x85, 0x2b, 0xaf, 0xaa, 0xf7, 0x11, 0xce, 0x25, 0xd2,
+//!     0xc0, 0x0d, 0x93, 0x0b, 0x00, 0x5b, 0xfd, 0x01, 0xf4, 0x62, 0xb9, 0x3d, 0xe2, 0x97, 0xdb,
+//!     0x42, 0x18,
+//! ];
+//!
+//! // The session identifier is the exchange hash of the first key exchange of the connection.
+//! // It does not change when keys are exchanged again.
+//! let session_id: &[u8] = exchange_hash;
+//!
+//! let sshkdf_sha256: &SshkdfAlgorithm =
+//!     get_sshkdf_algorithm(SshkdfAlgorithmId::Sha256).ok_or(Unspecified)?;
+//!
+//! let mut initial_iv = [0u8; 16];
+//! sshkdf(
+//!     sshkdf_sha256,
+//!     shared_secret,
+//!     exchange_hash,
+//!     session_id,
+//!     SshkdfKeyType::InitialIvClientToServer,
+//!     &mut initial_iv,
+//! )?;
+//!
+//! let mut encryption_key = [0u8; 32];
+//! sshkdf(
+//!     sshkdf_sha256,
+//!     shared_secret,
+//!     exchange_hash,
+//!     session_id,
+//!     SshkdfKeyType::EncryptionKeyClientToServer,
+//!     &mut encryption_key,
+//! )?;
+//!
+//! assert_eq!(
+//!     initial_iv,
+//!     [
+//!         0xb1, 0x07, 0x60, 0xa2, 0x9b, 0x6f, 0x1d, 0x69, 0x36, 0x37, 0x96, 0xdc, 0x4d, 0x16,
+//!         0xf8, 0xd8
+//!     ]
+//! );
+//!
+//! assert_eq!(
+//!     encryption_key,
+//!     [
+//!         0xab, 0xfa, 0x2d, 0xfd, 0x23, 0x46, 0x8a, 0x5d, 0xb3, 0xef, 0x4c, 0xb7, 0xb3, 0xa0,
+//!         0xc9, 0x11, 0x02, 0xc4, 0x0c, 0x8b, 0x7e, 0x68, 0xab, 0xa9, 0x50, 0xf2, 0x98, 0xfa,
+//!         0x70, 0x27, 0x11, 0xcc
+//!     ]
+//! );
+//! # Ok(())
+//! # }
+//! ```
 
 mod kbkdf;
+mod sshkdf;
 mod sskdf;
 
 pub use kbkdf::{
     get_kbkdf_ctr_hmac_algorithm, kbkdf_ctr_hmac, KbkdfCtrHmacAlgorithm, KbkdfCtrHmacAlgorithmId,
 };
+
+pub use sshkdf::{get_sshkdf_algorithm, sshkdf, SshkdfAlgorithm, SshkdfAlgorithmId, SshkdfKeyType};
 
 pub use sskdf::{
     get_sskdf_digest_algorithm, get_sskdf_hmac_algorithm, sskdf_digest, sskdf_hmac,
@@ -227,9 +312,30 @@ pub use sskdf::{
 mod tests {
     use crate::kdf::sskdf::SskdfHmacAlgorithmId;
     use crate::kdf::{
-        get_kbkdf_ctr_hmac_algorithm, get_sskdf_digest_algorithm, get_sskdf_hmac_algorithm,
-        kbkdf_ctr_hmac, sskdf_digest, sskdf_hmac, KbkdfCtrHmacAlgorithmId, SskdfDigestAlgorithmId,
+        get_kbkdf_ctr_hmac_algorithm, get_sshkdf_algorithm, get_sskdf_digest_algorithm,
+        get_sskdf_hmac_algorithm, kbkdf_ctr_hmac, sshkdf, sskdf_digest, sskdf_hmac,
+        KbkdfCtrHmacAlgorithmId, SshkdfAlgorithmId, SshkdfKeyType, SskdfDigestAlgorithmId,
     };
+
+    #[cfg(feature = "fips")]
+    mod fips;
+
+    const SSHKDF_ALGORITHM_IDS: [SshkdfAlgorithmId; 5] = [
+        SshkdfAlgorithmId::Sha1ForLegacyUseOnly,
+        SshkdfAlgorithmId::Sha224,
+        SshkdfAlgorithmId::Sha256,
+        SshkdfAlgorithmId::Sha384,
+        SshkdfAlgorithmId::Sha512,
+    ];
+
+    const SSHKDF_KEY_TYPES: [SshkdfKeyType; 6] = [
+        SshkdfKeyType::InitialIvClientToServer,
+        SshkdfKeyType::InitialIvServerToClient,
+        SshkdfKeyType::EncryptionKeyClientToServer,
+        SshkdfKeyType::EncryptionKeyServerToClient,
+        SshkdfKeyType::IntegrityKeyClientToServer,
+        SshkdfKeyType::IntegrityKeyServerToClient,
+    ];
 
     #[test]
     fn zero_length_output() {
@@ -258,6 +364,17 @@ mod tests {
             &mut output
         )
         .is_err());
+        for key_type in SSHKDF_KEY_TYPES {
+            assert!(sshkdf(
+                get_sshkdf_algorithm(SshkdfAlgorithmId::Sha256).expect("algorithm supported"),
+                &[0u8; 16],
+                &[1u8; 32],
+                &[2u8; 32],
+                key_type,
+                &mut output
+            )
+            .is_err());
+        }
     }
 
     #[test]
@@ -287,6 +404,92 @@ mod tests {
             &mut output
         )
         .is_err());
+        assert!(sshkdf(
+            get_sshkdf_algorithm(SshkdfAlgorithmId::Sha256).expect("algorithm supported"),
+            &[],
+            &[1u8; 32],
+            &[2u8; 32],
+            SshkdfKeyType::InitialIvClientToServer,
+            &mut output
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn sshkdf_zero_length_exchange_hash_or_session_id() {
+        let algorithm =
+            get_sshkdf_algorithm(SshkdfAlgorithmId::Sha256).expect("algorithm supported");
+        let key_type = SshkdfKeyType::InitialIvClientToServer;
+        let mut output = vec![0u8; 16];
+        assert!(sshkdf(
+            algorithm,
+            &[0u8; 16],
+            &[],
+            &[2u8; 32],
+            key_type,
+            &mut output
+        )
+        .is_err());
+        assert!(sshkdf(
+            algorithm,
+            &[0u8; 16],
+            &[1u8; 32],
+            &[],
+            key_type,
+            &mut output
+        )
+        .is_err());
+        sshkdf(
+            algorithm,
+            &[0u8; 16],
+            &[1u8; 32],
+            &[2u8; 32],
+            key_type,
+            &mut output,
+        )
+        .expect("success");
+    }
+
+    #[test]
+    fn sshkdf_test() {
+        for id in SSHKDF_ALGORITHM_IDS {
+            let alg = get_sshkdf_algorithm(id).expect("supported");
+            assert_eq!(id, alg.id());
+            assert_eq!(format!("{id:?}"), format!("{alg:?}"));
+            assert_eq!(format!("{id:?}"), format!("{:?}", alg.id()));
+
+            let mut outputs = Vec::new();
+            for key_type in SSHKDF_KEY_TYPES {
+                // Longer than every digest, so that the output is extended.
+                let mut output = vec![0u8; 100];
+                sshkdf(
+                    alg,
+                    &[1u8; 32],
+                    &[2u8; 32],
+                    &[3u8; 32],
+                    key_type,
+                    &mut output,
+                )
+                .expect("success");
+
+                // A shorter output is a prefix of a longer one.
+                let mut prefix = vec![0u8; 7];
+                sshkdf(
+                    alg,
+                    &[1u8; 32],
+                    &[2u8; 32],
+                    &[3u8; 32],
+                    key_type,
+                    &mut prefix,
+                )
+                .expect("success");
+                assert_eq!(prefix, output[..prefix.len()]);
+
+                // Every key type derives a different value.
+                assert!(!outputs.contains(&output), "{id:?} {key_type:?}");
+                outputs.push(output);
+            }
+        }
     }
 
     #[test]
@@ -359,14 +562,21 @@ mod tests {
         assert_eq!(alg1, alg2);
         let alg2 = get_sskdf_hmac_algorithm(SskdfHmacAlgorithmId::Sha512).unwrap();
         assert_ne!(alg1, alg2);
+
+        let alg1 = get_sshkdf_algorithm(SshkdfAlgorithmId::Sha256).unwrap();
+        let alg2 = get_sshkdf_algorithm(SshkdfAlgorithmId::Sha256).unwrap();
+        assert_eq!(alg1, alg2);
+        let alg2 = get_sshkdf_algorithm(SshkdfAlgorithmId::Sha512).unwrap();
+        assert_ne!(alg1, alg2);
     }
 }
 
 #[cfg(test)]
 mod more_tests {
     use crate::kdf::{
-        get_kbkdf_ctr_hmac_algorithm, get_sskdf_digest_algorithm, get_sskdf_hmac_algorithm,
-        KbkdfCtrHmacAlgorithmId, SskdfDigestAlgorithmId, SskdfHmacAlgorithmId,
+        get_kbkdf_ctr_hmac_algorithm, get_sshkdf_algorithm, get_sskdf_digest_algorithm,
+        get_sskdf_hmac_algorithm, KbkdfCtrHmacAlgorithmId, SshkdfAlgorithmId,
+        SskdfDigestAlgorithmId, SskdfHmacAlgorithmId,
     };
 
     macro_rules! assert_get_algorithm {
@@ -439,5 +649,31 @@ mod more_tests {
         get_kbkdf_ctr_hmac_algorithm_sha512,
         get_kbkdf_ctr_hmac_algorithm,
         KbkdfCtrHmacAlgorithmId::Sha512
+    );
+
+    assert_get_algorithm!(
+        get_sshkdf_algorithm_sha1,
+        get_sshkdf_algorithm,
+        SshkdfAlgorithmId::Sha1ForLegacyUseOnly
+    );
+    assert_get_algorithm!(
+        get_sshkdf_algorithm_sha224,
+        get_sshkdf_algorithm,
+        SshkdfAlgorithmId::Sha224
+    );
+    assert_get_algorithm!(
+        get_sshkdf_algorithm_sha256,
+        get_sshkdf_algorithm,
+        SshkdfAlgorithmId::Sha256
+    );
+    assert_get_algorithm!(
+        get_sshkdf_algorithm_sha384,
+        get_sshkdf_algorithm,
+        SshkdfAlgorithmId::Sha384
+    );
+    assert_get_algorithm!(
+        get_sshkdf_algorithm_sha512,
+        get_sshkdf_algorithm,
+        SshkdfAlgorithmId::Sha512
     );
 }
