@@ -284,7 +284,9 @@ impl UnboundKey {
         debug_assert_eq!(out_tag_len, extra_out_and_tag_len);
         // SAFETY: on success the AEAD has written the whole ciphertext into the first
         // `in_plaintext.len()` bytes of the spare capacity, and `out_tag_len` bytes of
-        // extra ciphertext and tag right after them.
+        // extra ciphertext and tag right after them; `out_tag_len` is at most the
+        // `extra_out_and_tag_len` it was given as `max_out_tag_len`, and `reserve` made
+        // room for both.
         unsafe { out.set_len(out.len() + in_plaintext.len() + out_tag_len) };
         Ok(())
     }

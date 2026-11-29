@@ -274,6 +274,24 @@ fn appending_matches_the_scatter_seal() {
                     pattern(len),
                     "plaintext was mutated at len={len}"
                 );
+
+                // A buffer that already has the room, holding bytes of an earlier record,
+                // as when records are appended to a reused buffer.
+                let mut reused = vec![UNWRITTEN; out.len() + 7];
+                reused[..3].copy_from_slice(&[0x17, 0x03, 0x03]);
+                reused.truncate(3);
+                let capacity = reused.capacity();
+                sealing_key(alg, protocol)
+                    .seal_out_of_place_append(
+                        nonce(1),
+                        Aad::from(aad),
+                        &plaintext,
+                        extra_in,
+                        &mut reused,
+                    )
+                    .unwrap();
+                assert_eq!(reused, out, "a reused buffer differs at len={len}");
+                assert_eq!(reused.capacity(), capacity, "reallocated at len={len}");
             }
         }
     }
