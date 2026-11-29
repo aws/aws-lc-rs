@@ -27,6 +27,10 @@ name = "aead_benchmark"
 harness = false
 
 [[bench]]
+name = "tls_record_benchmark"
+harness = false
+
+[[bench]]
 name = "digest_benchmark"
 harness = false
 

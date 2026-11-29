@@ -243,6 +243,54 @@ impl UnboundKey {
 
     #[inline]
     #[allow(clippy::needless_pass_by_value)]
+    pub(crate) fn seal_out_of_place_append(
+        &self,
+        nonce: Nonce,
+        aad: &[u8],
+        in_plaintext: &[u8],
+        extra_in: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<(), Unspecified> {
+        self.check_per_nonce_max_bytes(in_plaintext.len() + extra_in.len())?;
+        let extra_out_and_tag_len = extra_in.len() + self.algorithm().tag_len();
+        out.reserve(in_plaintext.len() + extra_out_and_tag_len);
+        let (out_ciphertext, extra_out_and_tag) =
+            out.spare_capacity_mut().split_at_mut(in_plaintext.len());
+
+        let nonce = nonce.as_ref();
+        // Set to a value the AEAD never reports on success, as in
+        // `seal_out_of_place_scatter`.
+        let mut out_tag_len = 0;
+
+        if 1 != unsafe {
+            EVP_AEAD_CTX_seal_scatter(
+                self.ctx.as_ref().as_const_ptr(),
+                out_ciphertext.as_mut_ptr().cast(),
+                extra_out_and_tag.as_mut_ptr().cast(),
+                &mut out_tag_len,
+                extra_out_and_tag_len,
+                nonce.as_ptr(),
+                nonce.len(),
+                in_plaintext.as_ptr(),
+                in_plaintext.len(),
+                extra_in.as_ptr(),
+                extra_in.len(),
+                aad.as_ptr(),
+                aad.len(),
+            )
+        } {
+            return Err(Unspecified);
+        }
+        debug_assert_eq!(out_tag_len, extra_out_and_tag_len);
+        // SAFETY: on success the AEAD has written the whole ciphertext into the first
+        // `in_plaintext.len()` bytes of the spare capacity, and `out_tag_len` bytes of
+        // extra ciphertext and tag right after them.
+        unsafe { out.set_len(out.len() + in_plaintext.len() + out_tag_len) };
+        Ok(())
+    }
+
+    #[inline]
+    #[allow(clippy::needless_pass_by_value)]
     pub(crate) fn seal_in_place_separate_scatter(
         &self,
         nonce: Nonce,

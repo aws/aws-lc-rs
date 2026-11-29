@@ -220,3 +220,96 @@ fn wrong_buffer_lengths_are_refused() {
         );
     }
 }
+
+#[test]
+fn appending_matches_the_scatter_seal() {
+    for (alg, protocol) in MATRIX {
+        for len in [0usize, 1, 17, 1024, 16384] {
+            for extra_in in [&[][..], &[23u8][..]] {
+                let plaintext = pattern(len);
+                let aad = [0x17u8, 0x03, 0x03, 0x40, 0x11];
+
+                let mut ciphertext = vec![UNWRITTEN; len];
+                let mut extra_and_tag = vec![UNWRITTEN; extra_in.len() + alg.tag_len()];
+                sealing_key(alg, protocol)
+                    .seal_out_of_place_scatter(
+                        nonce(1),
+                        Aad::from(aad),
+                        &plaintext,
+                        &mut ciphertext,
+                        extra_in,
+                        &mut extra_and_tag,
+                    )
+                    .unwrap();
+
+                // Bytes already in the buffer, as a record header would be.
+                let mut out = vec![0x17u8, 0x03, 0x03];
+                sealing_key(alg, protocol)
+                    .seal_out_of_place_append(
+                        nonce(1),
+                        Aad::from(aad),
+                        &plaintext,
+                        extra_in,
+                        &mut out,
+                    )
+                    .unwrap();
+
+                assert_eq!(
+                    out[..3],
+                    [0x17, 0x03, 0x03],
+                    "the prefix changed at len={len}"
+                );
+                assert_eq!(
+                    out[3..3 + len],
+                    ciphertext[..],
+                    "ciphertext differs at len={len}"
+                );
+                assert_eq!(
+                    out[3 + len..],
+                    extra_and_tag[..],
+                    "extra ciphertext or tag differs at len={len}"
+                );
+                assert_eq!(
+                    plaintext,
+                    pattern(len),
+                    "plaintext was mutated at len={len}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_refused_append_leaves_the_output_alone() {
+    // The refusal of a replayed nonce comes from inside the AEAD, after it was handed the
+    // spare capacity: the length of `out` must not have moved over what it wrote there.
+    for (alg, protocol) in MATRIX {
+        let mut key = sealing_key(alg, protocol);
+        let plaintext = pattern(32);
+        let mut out = Vec::new();
+        key.seal_out_of_place_append(nonce(5), Aad::empty(), &plaintext, &[], &mut out)
+            .unwrap();
+        let sealed = out.clone();
+
+        assert!(
+            key.seal_out_of_place_append(nonce(5), Aad::empty(), &plaintext, &[], &mut out)
+                .is_err(),
+            "replaying nonce 5 must be refused"
+        );
+        assert_eq!(
+            out, sealed,
+            "a refused append must leave the output as it was"
+        );
+
+        // The in-place path advances the same counter.
+        let mut in_place = plaintext.clone();
+        assert!(
+            key.seal_in_place_separate_tag(nonce(5), Aad::empty(), &mut in_place)
+                .is_err(),
+            "replaying nonce 5 in-place after appending with it must be refused"
+        );
+        key.seal_out_of_place_append(nonce(6), Aad::empty(), &plaintext, &[], &mut out)
+            .unwrap();
+        assert_eq!(out.len(), 2 * (plaintext.len() + alg.tag_len()));
+    }
+}
