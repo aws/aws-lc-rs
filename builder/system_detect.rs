@@ -36,12 +36,10 @@
 
 use crate::system_library::{InstallLayout, SystemLib};
 use crate::{
-    emit_warning, get_system_bindings_path, get_system_skip_version_check, optional_env_target,
-    use_system,
+    emit_warning, get_system_bindings_path, get_system_skip_version_check, optional_env_target, use_pkg_config, use_system,
 };
 use std::path::{Path, PathBuf};
 
-#[cfg(unix)]
 const PKG_CONFIG_MODULES: &[&str] = &["openssl", "aws-lc", "libcrypto", "libcrypto-awslc"];
 
 /// Returns candidate install layouts discovered from generic locations, in
@@ -89,7 +87,7 @@ fn detect_candidate_layouts() -> Vec<InstallLayout> {
 
     // 3. pkg-config, only as a fallback when the user hasn't pointed us
     //    anywhere explicitly (parity with openssl-sys: env vars over pkg-config).
-    if candidates.is_empty() {
+    if candidates.is_empty() || use_pkg_config() {
         candidates.extend(pkg_config_candidates());
     }
 
@@ -109,7 +107,6 @@ fn detect_candidate_layouts() -> Vec<InstallLayout> {
 /// crate's separate `env_metadata` (left enabled), so the probe still emits
 /// `rerun-if-env-changed` for `PKG_CONFIG_PATH` and its target variants — those
 /// stay tracked for rebuilds alongside the `OPENSSL_*`/`*_USE_SYSTEM` inputs.
-#[cfg(unix)]
 fn pkg_config_candidates() -> Vec<InstallLayout> {
     PKG_CONFIG_MODULES
         .iter()
@@ -130,11 +127,6 @@ fn pkg_config_candidates() -> Vec<InstallLayout> {
             ))
         })
         .collect()
-}
-
-#[cfg(not(unix))]
-fn pkg_config_candidates() -> Vec<InstallLayout> {
-    Vec::new()
 }
 
 fn bindings_prefix_from_include_dir(include_dir: &Path) -> Option<PathBuf> {

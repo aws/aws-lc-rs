@@ -840,6 +840,8 @@ static mut SYS_LINK_WHOLE_ARCHIVE: bool = false;
 static mut SYS_STATIC: Option<bool> = None;
 static mut SYS_SYSTEM_DIR: Option<PathBuf> = None;
 static mut SYS_USE_SYSTEM: Option<bool> = None;
+static mut SYS_USE_PKGCONFIG: bool = false;
+static mut SYS_COHABITANT: bool = false;
 static mut SYS_SYSTEM_BINDINGS: Option<PathBuf> = None;
 static mut SYS_SYSTEM_SKIP_VERSION_CHECK: bool = false;
 static mut SYS_C_STD: CStdRequested = CStdRequested::None;
@@ -847,6 +849,7 @@ static mut SYS_C_STD: CStdRequested = CStdRequested::None;
 fn initialize() {
     unsafe {
         SYS_NO_PREFIX = env_crate_var_to_bool("NO_PREFIX").unwrap_or(false);
+        SYS_COHABITANT = env_crate_var_to_bool("COHABITANT").unwrap_or(false);
         SYS_PREGENERATING_BINDINGS =
             env_crate_var_to_bool("PREGENERATING_BINDINGS").unwrap_or(false);
         SYS_EXTERNAL_BINDGEN = env_crate_var_to_bool("EXTERNAL_BINDGEN");
@@ -865,6 +868,7 @@ fn initialize() {
         SYS_STATIC = env_crate_var_to_bool("STATIC");
         SYS_SYSTEM_DIR = optional_env_crate_target("SYSTEM_DIR").map(PathBuf::from);
         SYS_USE_SYSTEM = env_crate_var_to_bool("USE_SYSTEM");
+        SYS_USE_PKGCONFIG = env_crate_var_to_bool("USE_PKGCONFIG").unwrap_or(false);
         SYS_SYSTEM_BINDINGS = optional_env_crate_target("SYSTEM_BINDINGS").map(PathBuf::from);
         SYS_SYSTEM_SKIP_VERSION_CHECK =
             env_crate_var_to_bool("SYSTEM_SKIP_VERSION_CHECK").unwrap_or(false);
@@ -945,6 +949,10 @@ fn internal_bindgen_supported() -> bool {
     let cv = bindgen::clang_version();
     emit_warning(format!("Clang version: {}", cv.full));
     true
+}
+
+fn is_cohabitant() -> bool {
+    unsafe { SYS_COHABITANT }
 }
 
 fn is_no_prefix() -> bool {
@@ -1040,6 +1048,13 @@ fn set_system_dir(install_dir: PathBuf) {
 /// - `Some(true)`: require a system install; hard-fail if none is found.
 fn use_system() -> Option<bool> {
     unsafe { SYS_USE_SYSTEM }
+}
+
+/// Force using pkg-config to discover AWS-LC candidates.
+/// This is useful to break parity with openssl-sys and allows cohabitant
+/// builds on Windows to be found.
+fn use_pkg_config() -> bool {
+    unsafe { SYS_USE_PKGCONFIG }
 }
 
 #[allow(static_mut_refs)]

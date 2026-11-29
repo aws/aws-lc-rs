@@ -79,10 +79,6 @@ dunce.workspace = true
 fs_extra.workspace = true
 cc = { workspace = true, features = ["parallel"] }
 bindgen = { workspace = true, optional = true }
-
-[target.'cfg(unix)'.build-dependencies]
-# Used only for auto-detecting a system-installed AWS-LC on Unix; not available
-# (and not used) on Windows/MSVC.
 pkg-config = { workspace = true }
 
 [package.metadata.aws-lc-sys]

@@ -12,9 +12,7 @@
 
 use crate::fips_probe::verify_fips_install;
 use crate::{
-    copy_writable, crate_env_var_name, emit_rustc_cfg, emit_warning, is_fips_build, is_fips_crate,
-    is_static_library, is_unstable, link_fips_runtime_check, out_dir, target_env, target_os,
-    Builder, OutputLibType,
+    Builder, OutputLibType, copy_writable, crate_env_var_name, emit_rustc_cfg, emit_warning, is_cohabitant, is_fips_build, is_fips_crate, is_static_library, is_unstable, link_fips_runtime_check, out_dir, target_env, target_os,
 };
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -49,7 +47,11 @@ impl InstallLayout {
     /// 64-bit targets when present) then `<prefix>/lib`, bindings under
     /// `<prefix>/share/rust`.
     pub(crate) fn from_prefix(prefix: PathBuf) -> Self {
-        let include_dir = prefix.join("include");
+        let include_dir = if is_cohabitant() {
+            prefix.join("include").join("aws-lc")
+        } else {
+            prefix.join("include")
+        };
         let mut lib_dirs = Vec::new();
         // Cargo always sets CARGO_CFG_TARGET_POINTER_WIDTH for build scripts.
         let target_is_64bit =
@@ -754,6 +756,9 @@ fn find_candidate(
     candidates: &[&str],
 ) -> Option<ResolvedLib> {
     candidates.iter().find_map(|name| {
+        if is_cohabitant() && !name.ends_with("awslc") {
+            return None;
+        }
         probe_lib(lib_dir, name, lib_type).map(|path| ResolvedLib {
             lib_type,
             name: (*name).to_string(),
