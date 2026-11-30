@@ -797,6 +797,58 @@ fn test_cohabiting_prefix_without_awslc_libs_is_error() {
     assert!(!err.contains("libcrypto.a"), "{err}");
 }
 
+/// Asserts that the cohabiting MSVC install in `fx` resolves to AWS-LC's
+/// headers and `crypto-awslc.lib`, linked as `lib_type`.
+fn assert_msvc_cohabiting_resolves(fx: &FakeInstall, lib_type: OutputLibType) {
+    let sys = SystemLib::new(PathBuf::from("."), fx.root.clone(), None, true);
+    sys.check_dependencies().unwrap();
+    assert_eq!(
+        sys.layout.include_dir,
+        fx.root.join("include").join("aws-lc")
+    );
+    let crypto = sys.crypto_lib.borrow();
+    let crypto = crypto.as_ref().unwrap();
+    assert_eq!(crypto.name, "crypto-awslc");
+    assert!(
+        crypto.lib_type == lib_type,
+        "expected {} linkage, got {}",
+        lib_type.description(),
+        crypto.lib_type.description()
+    );
+    assert_eq!(crypto.path, fx.lib_dir().join("crypto-awslc.lib"));
+}
+
+#[test]
+fn test_msvc_cohabiting_prefix_links_static_awslc() {
+    // On MSVC every library is `{name}.lib`, so the unsuffixed `crypto.lib`
+    // beside AWS-LC's differs only by name.
+    let _env = setup_test_env_with_target("windows", "msvc");
+    let fx = cohabiting_install_alongside_openssl()
+        .touch_lib("crypto.lib")
+        .touch_lib("ssl.lib")
+        .touch_lib("crypto-awslc.lib")
+        .touch_lib("ssl-awslc.lib");
+
+    assert_msvc_cohabiting_resolves(&fx, OutputLibType::Static);
+}
+
+#[test]
+fn test_msvc_cohabiting_prefix_links_shared_awslc_over_static_unsuffixed() {
+    // AWS-LC is shared (its import library has a sibling `bin/*.dll`) while
+    // the unsuffixed `crypto.lib` is a static archive. The preferred static
+    // form must not pull in the unsuffixed library.
+    let _env = setup_test_env_with_target("windows", "msvc");
+    let fx = cohabiting_install_alongside_openssl()
+        .touch_lib("crypto.lib")
+        .touch_lib("ssl.lib")
+        .touch_lib("crypto-awslc.lib")
+        .touch_lib("ssl-awslc.lib")
+        .touch_bin("crypto-awslc.dll")
+        .touch_bin("ssl-awslc.dll");
+
+    assert_msvc_cohabiting_resolves(&fx, OutputLibType::Dynamic);
+}
+
 // -------------------------------------------------------------------------
 // resolve_bindings
 // -------------------------------------------------------------------------

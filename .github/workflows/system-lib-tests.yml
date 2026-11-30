@@ -711,9 +711,10 @@ jobs:
   # source build -- it hard-fails here.
   #
   # The *_cohabiting rows install AWS-LC's dist package into a prefix that
-  # OpenSSL already occupies, and reach it through OPENSSL_DIR or the explicit
-  # AWS_LC_SYS_SYSTEM_DIR. Both must link AWS-LC's include/aws-lc headers and
-  # libcrypto-awslc, not the OpenSSL headers and libcrypto beside them.
+  # OpenSSL already occupies, and reach it through OPENSSL_DIR, pkg-config, or
+  # the explicit AWS_LC_SYS_SYSTEM_DIR. Each must link AWS-LC's include/aws-lc
+  # headers and libcrypto-awslc, not the OpenSSL headers and libcrypto beside
+  # them.
   # ---------------------------------------------------------------------------
   test-autodetect-unix:
     if: github.repository_owner == 'aws'
@@ -740,6 +741,10 @@ jobs:
             config:
               name: "OPENSSL_DIR (AWS-LC dist package cohabiting with OpenSSL)"
               mechanism: openssl_dir_cohabiting
+          - os: ubuntu-latest
+            config:
+              name: "pkg-config (AWS-LC dist package cohabiting with OpenSSL)"
+              mechanism: pkgconfig_cohabiting
           - os: ubuntu-latest
             config:
               name: "AWS_LC_SYS_SYSTEM_DIR (AWS-LC dist package cohabiting with OpenSSL)"
@@ -831,6 +836,10 @@ jobs:
             openssl_dir_cohabiting)
               setup_cohabiting_prefix
               export OPENSSL_DIR="$cohabiting_dir"
+              ;;
+            pkgconfig_cohabiting)
+              setup_cohabiting_prefix
+              setup_pkg_config_path "$cohabiting_dir"
               ;;
             system_dir_cohabiting)
               setup_cohabiting_prefix
