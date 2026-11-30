@@ -709,6 +709,11 @@ jobs:
   # variables and pkg-config. The aws-lc/ submodule is intentionally not
   # initialized, so a failure to auto-detect cannot silently fall back to a
   # source build -- it hard-fails here.
+  #
+  # The *_cohabiting rows install AWS-LC's dist package into a prefix that
+  # OpenSSL already occupies, and reach it through OPENSSL_DIR or the explicit
+  # AWS_LC_SYS_SYSTEM_DIR. Both must link AWS-LC's include/aws-lc headers and
+  # libcrypto-awslc, not the OpenSSL headers and libcrypto beside them.
   # ---------------------------------------------------------------------------
   test-autodetect-unix:
     if: github.repository_owner == 'aws'
@@ -731,6 +736,14 @@ jobs:
             config:
               name: "pkg-config (AWS-LC dist package)"
               mechanism: pkgconfig_dist
+          - os: ubuntu-latest
+            config:
+              name: "OPENSSL_DIR (AWS-LC dist package cohabiting with OpenSSL)"
+              mechanism: openssl_dir_cohabiting
+          - os: ubuntu-latest
+            config:
+              name: "AWS_LC_SYS_SYSTEM_DIR (AWS-LC dist package cohabiting with OpenSSL)"
+              mechanism: system_dir_cohabiting
     steps:
       # No submodule: a missed detection cannot fall through to a source build.
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -775,6 +788,23 @@ jobs:
             fi
           }
 
+          # Copies the dist package into a prefix and adds the runner's OpenSSL
+          # headers and libcrypto.a beside AWS-LC's, so the unsuffixed names
+          # there are OpenSSL's.
+          setup_cohabiting_prefix() {
+            cohabiting_dir="$RUNNER_TEMP/aws-lc-cohabiting"
+            cp -R "$ARTIFACTS_DIR/install-dist-pkg" "$cohabiting_dir"
+            local awslc_crypto openssl_crypto
+            awslc_crypto="$(find "$cohabiting_dir" -name libcrypto-awslc.a -print -quit)"
+            openssl_crypto="$(gcc -print-file-name=libcrypto.a)"
+            if [ -z "$awslc_crypto" ] || [ ! -f "$openssl_crypto" ] || [ ! -d /usr/include/openssl ]; then
+              echo '::error::Cannot assemble a prefix shared by AWS-LC and OpenSSL (is libssl-dev installed?).'
+              exit 1
+            fi
+            cp -R /usr/include/openssl "$cohabiting_dir/include/openssl"
+            cp "$openssl_crypto" "$(dirname "$awslc_crypto")/libcrypto.a"
+          }
+
           case "${{ matrix.config.mechanism }}" in
             openssl_dir)
               export OPENSSL_DIR="$install_dir"
@@ -798,12 +828,28 @@ jobs:
               install_dir="$ARTIFACTS_DIR/install-dist-pkg"
               setup_pkg_config_path "$install_dir"
               ;;
+            openssl_dir_cohabiting)
+              setup_cohabiting_prefix
+              export OPENSSL_DIR="$cohabiting_dir"
+              ;;
+            system_dir_cohabiting)
+              setup_cohabiting_prefix
+              export AWS_LC_SYS_SYSTEM_DIR="$cohabiting_dir"
+              ;;
           esac
           cargo build -vv -p aws-lc-sys 2>&1 | tee cargo.log
           if ! grep -q 'Using system-installed AWS-LC from' cargo.log; then
             echo '::error::Auto-detection did not adopt the system AWS-LC (system-library code path not entered).'
             exit 1
           fi
+          case "${{ matrix.config.mechanism }}" in
+            *_cohabiting)
+              if ! grep -q 'cargo:rustc-link-lib=static=crypto-awslc$' cargo.log; then
+                echo "::error::Expected AWS-LC's libcrypto-awslc to be linked; the unsuffixed libcrypto in this prefix is OpenSSL's."
+                exit 1
+              fi
+              ;;
+          esac
 
   # ---------------------------------------------------------------------------
   # Auto-detection (Unix, shared + final link): test-autodetect-unix forces the

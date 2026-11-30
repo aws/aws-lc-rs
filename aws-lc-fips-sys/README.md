@@ -158,8 +158,10 @@ below apply to auto-detected installs exactly as they do to
 `AWS_LC_FIPS_SYS_SYSTEM_DIR`.
 
 The install directory must contain `include/openssl/base.h` and a `lib/` (or `lib64/`) directory
-holding `libcrypto` (and `libssl` when the `ssl` feature is enabled). The structure mirrors what
-`aws-lc-sys` accepts — see [aws-lc-sys/README.md](../aws-lc-sys/README.md) for the full layout.
+holding `libcrypto` (and `libssl` when the `ssl` feature is enabled). An install sharing a prefix
+with OpenSSL through AWS-LC's `include/aws-lc` layout links only its `-awslc`-suffixed libraries.
+The structure mirrors what `aws-lc-sys` accepts — see
+[aws-lc-sys/README.md](../aws-lc-sys/README.md) for the full layout.
 
 ### FIPS verification
 

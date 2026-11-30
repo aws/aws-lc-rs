@@ -172,6 +172,15 @@ The install directory must contain:
 * `lib/` (or `lib64/` for 64-bit targets, when present) containing `libcrypto`.
   When the `ssl` feature is enabled, `libssl` is also required.
 
+AWS-LC's distribution package (`-DENABLE_DIST_PKG=ON`) can share a prefix with
+OpenSSL: it installs its headers under `include/aws-lc` and names its libraries
+`libcrypto-awslc` and `libssl-awslc`. When `include/aws-lc/openssl/base.h`
+exists, it is used instead of `include/openssl/base.h`. Whenever the headers
+come from an `include/aws-lc` directory -- under a prefix, via
+`OPENSSL_INCLUDE_DIR`, or via pkg-config -- only the `-awslc` libraries are
+linked, never an unsuffixed `libcrypto` or `libssl`, which in a shared prefix
+belongs to OpenSSL.
+
 Static vs. dynamic linking honors `AWS_LC_SYS_STATIC` (the same variable used
 when building from source). When both static and dynamic libraries are present
 the preferred form is selected; if only one is present and `AWS_LC_SYS_STATIC`

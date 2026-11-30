@@ -34,7 +34,9 @@
 //! FIPS probe runs only when the host can launch the target directly or through
 //! `CARGO_TARGET_<TRIPLE>_RUNNER`.
 
-use crate::system_library::{InstallLayout, SystemLib};
+use crate::system_library::{
+    is_cohabiting_include_dir, prefix_include_dir, InstallLayout, SystemLib,
+};
 use crate::{
     emit_warning, get_system_bindings_path, get_system_skip_version_check, optional_env_target,
     use_system,
@@ -70,7 +72,7 @@ fn detect_candidate_layouts() -> Vec<InstallLayout> {
     let include_env = optional_env_target("OPENSSL_INCLUDE_DIR").map(PathBuf::from);
     let lib_env = optional_env_target("OPENSSL_LIB_DIR").map(PathBuf::from);
     if include_env.is_some() || lib_env.is_some() {
-        let include_dir = include_env.or_else(|| openssl_dir.as_ref().map(|p| p.join("include")));
+        let include_dir = include_env.or_else(|| openssl_dir.as_deref().map(prefix_include_dir));
         let lib_dir = lib_env.or_else(|| openssl_dir.as_ref().map(|p| p.join("lib")));
         if let (Some(include_dir), Some(lib_dir)) = (include_dir, lib_dir) {
             // Bindings come from OPENSSL_DIR when set, else from the prefix
@@ -139,9 +141,7 @@ fn pkg_config_candidates() -> Vec<InstallLayout> {
 
 fn bindings_prefix_from_include_dir(include_dir: &Path) -> Option<PathBuf> {
     let parent = include_dir.parent()?;
-    if include_dir.file_name().and_then(|name| name.to_str()) == Some("aws-lc")
-        && parent.file_name().and_then(|name| name.to_str()) == Some("include")
-    {
+    if is_cohabiting_include_dir(include_dir) {
         return parent.parent().map(Path::to_path_buf);
     }
     Some(parent.to_path_buf())
