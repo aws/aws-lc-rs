@@ -207,7 +207,7 @@ impl CcBuilder {
     /// all of them. With cc < 1.2.57 clones also share env reads: call this only
     /// after the crate's `CC`/`CFLAGS` are exported (by `prepare_builder`, or by
     /// the `CMake` build before `apply_universal_build_options`), and not for builds
-    /// that alter `CFLAGS` (jitterentropy, the memcmp probe). Never use the
+    /// that alter `CFLAGS` or `CPPFLAGS` (jitterentropy, the memcmp probe). Never use the
     /// template directly: on cc 1.6+ that would snapshot the environment for every
     /// later clone.
     fn new_build(&self) -> cc::Build {
@@ -482,7 +482,7 @@ impl CcBuilder {
         }
     }
 
-    /// Compiles jitterentropy at `-O0`. The CFLAGS guards span the builder's whole
+    /// Compiles jitterentropy at `-O0`. The CFLAGS/CPPFLAGS guards span the builder's whole
     /// lifetime because which `cc` call first reads the environment varies by
     /// release (#1064, #1252).
     fn compile_jitter_entropy(
@@ -611,18 +611,16 @@ impl CcBuilder {
         }
     }
 
-    /// The cc crate appends CFLAGS at the end of the compiler command line,
-    /// which means CFLAGS optimization flags override build script flags.
-    /// Jitterentropy MUST be compiled with -O0, so we temporarily override
-    /// CFLAGS to replace any optimization flags with -O0.
+    /// The cc crate appends CPPFLAGS (since cc 1.12.0, rust-lang/cc-rs#2115) and
+    /// then CFLAGS at the end of the compiler command line, which means their
+    /// optimization flags override build script flags. Jitterentropy MUST be
+    /// compiled with -O0, so we temporarily override both to replace any
+    /// optimization flags with -O0.
     ///
-    /// Every variable cc reads must be filtered (see `cflags_env_names`); missing
+    /// Every variable cc reads must be filtered (see `cc_env_flags_names`); missing
     /// the raw-triple spelling was <https://github.com/aws/aws-lc-rs/issues/1205>.
     fn jitter_entropy_cflags_guards(is_cl_like: bool) -> JitterEntropyCflagsGuards {
-        // Jitterentropy may be cross-compiled, so include TARGET_CFLAGS too.
-        let cflags_env_names = cflags_env_names(true);
-
-        let filter_cflags = |value: &str| -> String {
+        let filter_flags = |value: &str| -> String {
             let filtered: String = value
                 .split_whitespace()
                 .filter(|flag| !flag.starts_with("-O") && !flag.starts_with("/O"))
@@ -638,11 +636,11 @@ impl CcBuilder {
         };
 
         JitterEntropyCflagsGuards(
-            cflags_env_names
+            cc_env_flags_names()
                 .into_iter()
                 .filter_map(|name| {
                     let value = env::var(&name).ok()?;
-                    Some(EnvGuard::new(&name, filter_cflags(&value)))
+                    Some(EnvGuard::new(&name, filter_flags(&value)))
                 })
                 .collect(),
         )
@@ -862,11 +860,11 @@ impl CcBuilder {
             return;
         }
 
-        // User CFLAGS are intentionally excluded (#1132): they have no bearing on whether
+        // User CFLAGS/CPPFLAGS are intentionally excluded (#1132): they have no bearing on whether
         // the compiler contains the bug and can break the probe's compile+link (e.g.,
         // -flto=thin without -fuse-ld=lld). The cc crate's computed default flags ARE kept:
         // dropping them broke hardened PIE builds (-fPIC, #1168) and AIX (-maix64, #1170).
-        // cc reads the CFLAGS env vars eagerly inside get_compiler(), so guarding them for
+        // cc reads the CFLAGS/CPPFLAGS env vars eagerly inside get_compiler(), so guarding them for
         // just this call removes exactly the user-provided flags.
         let memcmp_tool = {
             let _cflags_guards = cflags_ignore_guards();
@@ -1003,44 +1001,52 @@ impl CcBuilder {
     }
 }
 
-/// The `CFLAGS`-family env var names the cc crate consults (its `target_envs`).
-/// cc's `envflags` collects flags from EVERY one that is set, so overriding or
-/// suppressing user flags must handle all of them -- including the raw-triple
-/// spelling (`CFLAGS_aarch64-apple-darwin`), which a shell cannot usually export
-/// but a process can set via `setenv` (#1205).
+/// The `CFLAGS`- and `CPPFLAGS`-family env var names the cc crate consults. cc
+/// reads `CPPFLAGS` only since 1.12.0 (rust-lang/cc-rs#2115), placing its flags
+/// right before those from `CFLAGS`; guarding it is a no-op on older releases.
 ///
-/// `include_target_prefixed` adds `TARGET_CFLAGS`: cc reads it when cross-compiling
-/// and `HOST_CFLAGS` otherwise, so callers that may cross-compile need both.
-fn cflags_env_names(include_target_prefixed: bool) -> Vec<String> {
+/// cc's `envflags` collects flags from EVERY form that is set, so overriding or
+/// suppressing user flags must handle all of them (see `target_env_names`).
+fn cc_env_flags_names() -> Vec<String> {
+    ["CFLAGS", "CPPFLAGS"]
+        .into_iter()
+        .flat_map(target_env_names)
+        .collect()
+}
+
+/// Every form of `var` that cc's `target_envs` may consult -- including the
+/// raw-triple spelling (`CFLAGS_aarch64-apple-darwin`), which a shell cannot
+/// usually export but a process can set via `setenv` (#1205). cc reads the
+/// `TARGET_` form when cross-compiling and the `HOST_` form otherwise; both are
+/// listed so that callers need not know which applies.
+fn target_env_names(var: &str) -> Vec<String> {
     let target = target();
     // cc 1.2.26 replaces only `-`, while newer versions replace both `-` and `.`.
     // Include both spellings because either version may satisfy our dependency range.
     let target_u_legacy = target.replace('-', "_");
     let target_u = target.replace(['-', '.'], "_");
     let mut names = vec![
-        format!("CFLAGS_{target}"),
-        format!("CFLAGS_{target_u_legacy}"),
+        format!("{var}_{target}"),
+        format!("{var}_{target_u_legacy}"),
     ];
     if target_u != target_u_legacy {
-        names.push(format!("CFLAGS_{target_u}"));
+        names.push(format!("{var}_{target_u}"));
     }
-    names.push("HOST_CFLAGS".to_string());
-    if include_target_prefixed {
-        names.push("TARGET_CFLAGS".to_string());
-    }
-    names.push("CFLAGS".to_string());
+    names.push(format!("HOST_{var}"));
+    names.push(format!("TARGET_{var}"));
+    names.push(var.to_string());
     names
 }
 
-/// Filtered `CFLAGS` overrides for the jitterentropy build, restored on drop. A
-/// distinct type so only these guards satisfy `prepare_jitter_entropy_builder`.
+/// Filtered `CFLAGS`/`CPPFLAGS` overrides for the jitterentropy build, restored on
+/// drop. A distinct type so only these guards satisfy `prepare_jitter_entropy_builder`.
 struct JitterEntropyCflagsGuards(#[allow(dead_code)] Vec<EnvGuard>);
 
-/// Temporarily removes every `CFLAGS`-family env var the cc crate consults (see its
-/// `target_envs`), so that `cc::Build::get_compiler()` computes only the target's
-/// default flags. `cc` concatenates all set variants, so all must go.
+/// Temporarily removes every `CFLAGS`- and `CPPFLAGS`-family env var the cc crate
+/// consults (see its `target_envs`), so that `cc::Build::get_compiler()` computes
+/// only the target's default flags. `cc` concatenates all set variants, so all must go.
 fn cflags_ignore_guards() -> Vec<EnvGuard> {
-    cflags_env_names(true)
+    cc_env_flags_names()
         .iter()
         .map(|name| EnvGuard::remove(name))
         .collect()
@@ -1062,8 +1068,8 @@ fn asm_debug_prefix_map_applies(target_os: &str, opt_level: &str, manifest_dir: 
 /// `-ffile-prefix-map` to `as`, while clang's integrated assembler honors it
 /// directly and rejects `--debug-prefix-map` -- but only diagnoses it when a job
 /// reaches the assembler, which a C probe under `-flto` never does. The remaining
-/// probe, run with user `CFLAGS` suppressed, only guards a GNU `as` predating the
-/// option (binutils 2.26).
+/// probe, run with user `CFLAGS`/`CPPFLAGS` suppressed, only guards a GNU `as`
+/// predating the option (binutils 2.26).
 /// See: <https://github.com/aws/aws-lc-rs/issues/1211>
 pub(crate) fn asm_debug_prefix_map_flag(manifest_dir: &Path) -> Option<String> {
     if !asm_debug_prefix_map_applies(&target_os(), &cargo_env("OPT_LEVEL"), manifest_dir) {
@@ -1226,37 +1232,34 @@ mod tests {
         assert!(gcc_version_may_have_memcmp_bug("unknown"));
     }
 
-    // The builder probes must exclude user CFLAGS (#1132, #1211): every env var
-    // variant `cc` consults must be suppressed, and restored when the guards drop.
+    // The builder probes must exclude user CFLAGS/CPPFLAGS (#1132, #1211, #1328):
+    // every env var variant `cc` consults must be suppressed, and restored on drop.
     #[test]
     fn test_cflags_ignore_guards_suppress_and_restore() {
         let _lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let _target_guard = EnvGuard::new("TARGET", "x86_64-unknown-linux-gnu");
-        let _g1 = EnvGuard::new("CFLAGS", "-flto=thin");
-        let _g2 = EnvGuard::new("CFLAGS_x86_64-unknown-linux-gnu", "-fdash-variant");
-        let _g3 = EnvGuard::new("CFLAGS_x86_64_unknown_linux_gnu", "-funderscore-variant");
-        let _g4 = EnvGuard::new("HOST_CFLAGS", "-fhost");
-        let _g5 = EnvGuard::new("TARGET_CFLAGS", "-ftarget");
+        let variants = [
+            ("CFLAGS", "-flto=thin"),
+            ("CFLAGS_x86_64-unknown-linux-gnu", "-fdash-variant"),
+            ("CFLAGS_x86_64_unknown_linux_gnu", "-funderscore-variant"),
+            ("HOST_CFLAGS", "-fhost"),
+            ("TARGET_CFLAGS", "-ftarget"),
+            ("CPPFLAGS", "-O2"),
+            ("CPPFLAGS_x86_64-unknown-linux-gnu", "-Draw"),
+            ("CPPFLAGS_x86_64_unknown_linux_gnu", "-Dunderscore"),
+            ("HOST_CPPFLAGS", "-Dhost"),
+            ("TARGET_CPPFLAGS", "-Dtarget"),
+        ];
+        let _set_guards = variants.map(|(name, value)| EnvGuard::new(name, value));
         {
             let _guards = cflags_ignore_guards();
-            assert!(env::var("CFLAGS").is_err());
-            assert!(env::var("CFLAGS_x86_64-unknown-linux-gnu").is_err());
-            assert!(env::var("CFLAGS_x86_64_unknown_linux_gnu").is_err());
-            assert!(env::var("HOST_CFLAGS").is_err());
-            // `cc` reads this variant instead of `HOST_CFLAGS` when cross-compiling.
-            assert!(env::var("TARGET_CFLAGS").is_err());
+            for (name, _) in variants {
+                assert!(env::var(name).is_err(), "{name} was not suppressed");
+            }
         }
-        assert_eq!(env::var("CFLAGS").unwrap(), "-flto=thin");
-        assert_eq!(
-            env::var("CFLAGS_x86_64-unknown-linux-gnu").unwrap(),
-            "-fdash-variant"
-        );
-        assert_eq!(
-            env::var("CFLAGS_x86_64_unknown_linux_gnu").unwrap(),
-            "-funderscore-variant"
-        );
-        assert_eq!(env::var("HOST_CFLAGS").unwrap(), "-fhost");
-        assert_eq!(env::var("TARGET_CFLAGS").unwrap(), "-ftarget");
+        for (name, value) in variants {
+            assert_eq!(env::var(name).unwrap(), value, "{name} was not restored");
+        }
     }
 
     // Compiler-independent gating only; the GNU-family gate (#1211) needs a real
@@ -1301,10 +1304,11 @@ mod tests {
             .find_map(|line| line.strip_prefix("host: ").map(str::to_string))
     }
 
-    /// Env for natively probing `cc_value` with `-flto=thin` in user CFLAGS, or
-    /// `None` where that cannot run: `cc` panics on a `CARGO_CFG_TARGET_OS`
-    /// contradicting `TARGET`, so only hosts where the flag applies qualify.
-    /// Native TARGET/HOST so the probe reflects the compiler, not a missing sysroot.
+    /// Env for natively probing `cc_value` with `-flto=thin` in user CFLAGS and
+    /// CPPFLAGS, or `None` where that cannot run: `cc` panics on a
+    /// `CARGO_CFG_TARGET_OS` contradicting `TARGET`, so only hosts where the flag
+    /// applies qualify. Native TARGET/HOST so the probe reflects the compiler, not
+    /// a missing sysroot.
     fn native_lto_probe_guards(cc_value: &str) -> Option<(tempfile::TempDir, Vec<EnvGuard>)> {
         let host_os = std::env::consts::OS;
         if !(host_os == "linux" || host_os.ends_with("bsd")) {
@@ -1320,13 +1324,14 @@ mod tests {
             EnvGuard::new("OPT_LEVEL", "3"),
             EnvGuard::new("CC", cc_value),
             EnvGuard::new("CFLAGS", "-flto=thin"),
+            EnvGuard::new("CPPFLAGS", "-flto=thin"),
         ];
         Some((temp_out, guards))
     }
 
     // Regression test for https://github.com/aws/aws-lc-rs/issues/1211: clang must
-    // not receive the GNU-only assembler flag when user CFLAGS enables LTO. Pins
-    // end behavior only -- the family gate and the CFLAGS-suppressed probe each
+    // not receive the GNU-only assembler flag when user CFLAGS/CPPFLAGS enable LTO.
+    // Pins end behavior only -- the family gate and the flags-suppressed probe each
     // yield `None` here on their own. linux-clang-lto covers the bug end to end.
     #[test]
     fn test_asm_debug_prefix_map_flag_withheld_from_clang_under_lto() {
@@ -1345,9 +1350,9 @@ mod tests {
     }
 
     // Positive-path companion to the test above: real GCC keeps the flag under the
-    // same user LTO CFLAGS, pinning that clang's `None` comes from gating rather
-    // than the helper never returning `Some`. GCC rejects `-flto=thin`, so this
-    // also fails if the probe stops suppressing CFLAGS.
+    // same user LTO CFLAGS/CPPFLAGS, pinning that clang's `None` comes from gating
+    // rather than the helper never returning `Some`. GCC rejects `-flto=thin`, so
+    // this also fails if the probe stops suppressing either variable.
     #[test]
     fn test_asm_debug_prefix_map_flag_granted_to_gcc_under_lto() {
         use std::path::Path;
@@ -1372,33 +1377,35 @@ mod tests {
                 "-Wa,--debug-prefix-map={}=",
                 manifest_dir.display()
             )),
-            "GCC must keep the assembler flag when user CFLAGS enables LTO"
+            "GCC must keep the assembler flag when user CFLAGS/CPPFLAGS enable LTO"
         );
     }
 
-    // Guards https://github.com/aws/aws-lc-rs/issues/1205: an optimization flag in ANY
-    // CFLAGS variant cc reads (including the raw-triple spelling, settable via setenv)
-    // overrides jitterentropy's required -O0, so every variant must be filtered.
+    // Guards #1205 and #1328: an optimization flag in ANY CFLAGS/CPPFLAGS variant
+    // cc reads (including the raw-triple spelling, settable via setenv) can override
+    // jitterentropy's required -O0, so every variant must be filtered.
     #[test]
     fn test_jitter_entropy_cflags_guards_filter_every_cc_variant() {
         let _lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let _target_guard = EnvGuard::new("TARGET", "thumbv8m.main-none-eabi");
-        let _g1 = EnvGuard::new("CFLAGS_thumbv8m.main-none-eabi", "-O3 -fraw");
-        let _g2 = EnvGuard::new("CFLAGS_thumbv8m.main_none_eabi", "-O2 -flegacy");
-        let _g3 = EnvGuard::new("CFLAGS_thumbv8m_main_none_eabi", "-Oz -fcurrent");
-        let _g4 = EnvGuard::new("HOST_CFLAGS", "-Ofast -fhost");
-        let _g5 = EnvGuard::new("TARGET_CFLAGS", "-Os -ftarget");
-        let _g6 = EnvGuard::new("CFLAGS", "-O1 -fbase");
+        let variants = [
+            ("CFLAGS_thumbv8m.main-none-eabi", "-O3 -fraw"),
+            ("CFLAGS_thumbv8m.main_none_eabi", "-O2 -flegacy"),
+            ("CFLAGS_thumbv8m_main_none_eabi", "-Oz -fcurrent"),
+            ("HOST_CFLAGS", "-Ofast -fhost"),
+            ("TARGET_CFLAGS", "-Os -ftarget"),
+            ("CFLAGS", "-O1 -fbase"),
+            ("CPPFLAGS_thumbv8m.main-none-eabi", "-O3 -Draw"),
+            ("CPPFLAGS_thumbv8m.main_none_eabi", "-O2 -Dlegacy"),
+            ("CPPFLAGS_thumbv8m_main_none_eabi", "-Oz -Dcurrent"),
+            ("HOST_CPPFLAGS", "-Ofast -Dhost"),
+            ("TARGET_CPPFLAGS", "-Os -Dtarget"),
+            ("CPPFLAGS", "-O1 -D_FORTIFY_SOURCE=2"),
+        ];
+        let _set_guards = variants.map(|(name, value)| EnvGuard::new(name, value));
         {
             let _guards = CcBuilder::jitter_entropy_cflags_guards(false);
-            for name in [
-                "CFLAGS_thumbv8m.main-none-eabi",
-                "CFLAGS_thumbv8m.main_none_eabi",
-                "CFLAGS_thumbv8m_main_none_eabi",
-                "HOST_CFLAGS",
-                "TARGET_CFLAGS",
-                "CFLAGS",
-            ] {
+            for (name, _) in variants {
                 let value = env::var(name).unwrap();
                 assert!(
                     !value
@@ -1410,34 +1417,29 @@ mod tests {
                     value.split_whitespace().any(|f| f == "-O0"),
                     "{name} must force -O0: {value}"
                 );
+                assert!(
+                    value.split_whitespace().last() == Some("-U_FORTIFY_SOURCE"),
+                    "{name} must undefine fortification last: {value}"
+                );
             }
             // Non-optimization flags are preserved.
             assert!(env::var("CFLAGS_thumbv8m.main-none-eabi")
                 .unwrap()
                 .contains("-fraw"));
+            assert!(env::var("CPPFLAGS_thumbv8m.main-none-eabi")
+                .unwrap()
+                .contains("-Draw"));
         }
-        // Every guarded variable is restored on drop.
-        assert_eq!(
-            env::var("CFLAGS_thumbv8m.main-none-eabi").unwrap(),
-            "-O3 -fraw"
-        );
-        assert_eq!(
-            env::var("CFLAGS_thumbv8m.main_none_eabi").unwrap(),
-            "-O2 -flegacy"
-        );
-        assert_eq!(
-            env::var("CFLAGS_thumbv8m_main_none_eabi").unwrap(),
-            "-Oz -fcurrent"
-        );
-        assert_eq!(env::var("HOST_CFLAGS").unwrap(), "-Ofast -fhost");
-        assert_eq!(env::var("TARGET_CFLAGS").unwrap(), "-Os -ftarget");
-        assert_eq!(env::var("CFLAGS").unwrap(), "-O1 -fbase");
+        for (name, value) in variants {
+            assert_eq!(env::var(name).unwrap(), value, "{name} was not restored");
+        }
     }
 
-    // Guards #1252 and #1064: user CFLAGS optimization must not reach the jitter
-    // compile. GNU-mode compilers only, since `__OPTIMIZE__` is GNU/clang-only.
+    // Guards #1252, #1064 and #1328: user CFLAGS/CPPFLAGS optimization must not
+    // reach the jitter compile. GNU-mode compilers only, since `__OPTIMIZE__` is
+    // GNU/clang-only. The CPPFLAGS case explicitly removes every CFLAGS variant.
     #[test]
-    fn test_jitter_entropy_compiles_unoptimized_despite_user_cflags() {
+    fn test_jitter_entropy_compiles_unoptimized_despite_user_env_flags() {
         let _lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let Some(host) = host_triple() else {
             return;
@@ -1447,59 +1449,70 @@ mod tests {
             .into_iter()
             .find(|env| host.ends_with(env))
             .unwrap_or("");
-        let temp_out = tempfile::tempdir().unwrap();
-        let manifest_dir = tempfile::tempdir().unwrap();
         let target_u = host.replace(['-', '.'], "_");
-        let _guards = [
-            EnvGuard::new("OUT_DIR", temp_out.path()),
-            EnvGuard::new("TARGET", &host),
-            EnvGuard::new("HOST", &host),
-            EnvGuard::new("CARGO_CFG_TARGET_OS", std::env::consts::OS),
-            EnvGuard::new("CARGO_CFG_TARGET_ARCH", std::env::consts::ARCH),
-            EnvGuard::new("CARGO_CFG_TARGET_VENDOR", parts[1]),
-            EnvGuard::new("CARGO_CFG_TARGET_ENV", target_env),
-            EnvGuard::new("OPT_LEVEL", "0"),
-            EnvGuard::new("DEBUG", "false"),
-            EnvGuard::new("CFLAGS", "-O2"),
-            EnvGuard::new(format!("CFLAGS_{target_u}").as_str(), "-O2"),
-        ];
-        {
-            let _cflags_guards = cflags_ignore_guards();
-            match cc::Build::new().try_get_compiler() {
-                Ok(compiler) if !compiler_is_cl_like(&compiler) => {}
-                _ => return,
+
+        for flag_family in ["CFLAGS", "CPPFLAGS"] {
+            let temp_out = tempfile::tempdir().unwrap();
+            let manifest_dir = tempfile::tempdir().unwrap();
+            let target_flag = format!("{flag_family}_{target_u}");
+            let mut guards = vec![
+                EnvGuard::new("OUT_DIR", temp_out.path()),
+                EnvGuard::new("TARGET", &host),
+                EnvGuard::new("HOST", &host),
+                EnvGuard::new("CARGO_CFG_TARGET_OS", std::env::consts::OS),
+                EnvGuard::new("CARGO_CFG_TARGET_ARCH", std::env::consts::ARCH),
+                EnvGuard::new("CARGO_CFG_TARGET_VENDOR", parts[1]),
+                EnvGuard::new("CARGO_CFG_TARGET_ENV", target_env),
+                EnvGuard::new("OPT_LEVEL", "0"),
+                EnvGuard::new("DEBUG", "false"),
+            ];
+            if flag_family == "CPPFLAGS" {
+                guards.extend(
+                    target_env_names("CFLAGS")
+                        .iter()
+                        .map(|name| EnvGuard::remove(name)),
+                );
             }
+            guards.push(EnvGuard::new(flag_family, "-O2"));
+            guards.push(EnvGuard::new(&target_flag, "-O2"));
+            {
+                let _cflags_guards = cflags_ignore_guards();
+                match cc::Build::new().try_get_compiler() {
+                    Ok(compiler) if !compiler_is_cl_like(&compiler) => {}
+                    _ => return,
+                }
+            }
+
+            let header_dir = manifest_dir
+                .path()
+                .join("generated-include")
+                .join("openssl");
+            std::fs::create_dir_all(&header_dir).unwrap();
+            std::fs::write(header_dir.join("boringssl_prefix_symbols.h"), "").unwrap();
+            let source = manifest_dir.path().join("jitter_opt_check.c");
+            std::fs::write(
+                &source,
+                "#ifdef __OPTIMIZE__\n#error \"jitterentropy compiled with optimizations\"\n#endif\nint jitter_opt_check(void) { return 0; }\n",
+            )
+            .unwrap();
+
+            let builder = CcBuilder::new(
+                manifest_dir.path().to_path_buf(),
+                temp_out.path().to_path_buf(),
+                None,
+                OutputLibType::Static,
+            );
+            let result = builder.compile_jitter_entropy(false, &[source]);
+            assert_eq!(
+                env::var(flag_family).unwrap(),
+                "-O2",
+                "{flag_family} must be restored"
+            );
+            let objects = result.unwrap_or_else(|e| {
+                panic!("user {flag_family} optimization reached the jitterentropy compile: {e}")
+            });
+            assert_eq!(objects.len(), 1);
         }
-
-        let header_dir = manifest_dir
-            .path()
-            .join("generated-include")
-            .join("openssl");
-        std::fs::create_dir_all(&header_dir).unwrap();
-        std::fs::write(header_dir.join("boringssl_prefix_symbols.h"), "").unwrap();
-        let source = manifest_dir.path().join("jitter_opt_check.c");
-        std::fs::write(
-            &source,
-            "#ifdef __OPTIMIZE__\n#error \"jitterentropy compiled with optimizations\"\n#endif\nint jitter_opt_check(void) { return 0; }\n",
-        )
-        .unwrap();
-
-        let builder = CcBuilder::new(
-            manifest_dir.path().to_path_buf(),
-            temp_out.path().to_path_buf(),
-            None,
-            OutputLibType::Static,
-        );
-        let result = builder.compile_jitter_entropy(false, &[source]);
-        assert_eq!(
-            env::var("CFLAGS").unwrap(),
-            "-O2",
-            "CFLAGS must be restored"
-        );
-        let objects = result.unwrap_or_else(|e| {
-            panic!("user CFLAGS optimization reached the jitterentropy compile: {e}")
-        });
-        assert_eq!(objects.len(), 1);
     }
 
     // `AWS_LC_SYS_CC` must reach the main library build, not only jitterentropy's
@@ -1580,10 +1593,10 @@ mod tests {
     // cc 1.2.26 replaces only `-` in `target_envs`, while newer versions replace
     // both `-` and `.`; a dotted triple pins that we cover both supported forms.
     #[test]
-    fn test_cflags_env_names_match_cc_target_envs() {
+    fn test_cc_env_flags_names_match_cc_target_envs() {
         let _lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let _target_guard = EnvGuard::new("TARGET", "thumbv8m.main-none-eabi");
-        let names = cflags_env_names(true);
+        let names = cc_env_flags_names();
         assert_eq!(
             names,
             vec![
@@ -1593,9 +1606,14 @@ mod tests {
                 "HOST_CFLAGS",
                 "TARGET_CFLAGS",
                 "CFLAGS",
+                "CPPFLAGS_thumbv8m.main-none-eabi",
+                "CPPFLAGS_thumbv8m.main_none_eabi",
+                "CPPFLAGS_thumbv8m_main_none_eabi",
+                "HOST_CPPFLAGS",
+                "TARGET_CPPFLAGS",
+                "CPPFLAGS",
             ]
         );
-        assert!(!cflags_env_names(false).contains(&"TARGET_CFLAGS".to_string()));
     }
 
     // Guards https://github.com/aws/aws-lc-rs/issues/1146: in cl driver mode
