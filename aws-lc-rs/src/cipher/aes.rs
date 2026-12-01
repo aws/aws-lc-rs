@@ -52,12 +52,13 @@ pub(super) fn encrypt_ctr_mode(
     context: EncryptionContext,
     in_out: &mut [u8],
 ) -> Result<DecryptionContext, Unspecified> {
-    let (SymmetricCipherKey::Aes128 { enc_key, .. }
-    | SymmetricCipherKey::Aes192 { enc_key, .. }
-    | SymmetricCipherKey::Aes256 { enc_key, .. }) = &key
+    let (SymmetricCipherKey::Aes128 { key: aes_key }
+    | SymmetricCipherKey::Aes192 { key: aes_key }
+    | SymmetricCipherKey::Aes256 { key: aes_key }) = &key
     else {
         unreachable!()
     };
+    let enc_key = aes_key.enc_key();
 
     let mut iv = {
         let mut iv = [0u8; AES_CTR_IV_LEN];
@@ -87,12 +88,13 @@ pub(super) fn encrypt_cbc_mode(
     context: EncryptionContext,
     in_out: &mut [u8],
 ) -> Result<DecryptionContext, Unspecified> {
-    let (SymmetricCipherKey::Aes128 { enc_key, .. }
-    | SymmetricCipherKey::Aes192 { enc_key, .. }
-    | SymmetricCipherKey::Aes256 { enc_key, .. }) = &key
+    let (SymmetricCipherKey::Aes128 { key: aes_key }
+    | SymmetricCipherKey::Aes192 { key: aes_key }
+    | SymmetricCipherKey::Aes256 { key: aes_key }) = &key
     else {
         unreachable!()
     };
+    let enc_key = aes_key.enc_key();
 
     let mut iv = {
         let mut iv = [0u8; AES_CBC_IV_LEN];
@@ -112,12 +114,13 @@ pub(super) fn decrypt_cbc_mode<'in_out>(
     context: DecryptionContext,
     in_out: &'in_out mut [u8],
 ) -> Result<&'in_out mut [u8], Unspecified> {
-    let (SymmetricCipherKey::Aes128 { dec_key, .. }
-    | SymmetricCipherKey::Aes192 { dec_key, .. }
-    | SymmetricCipherKey::Aes256 { dec_key, .. }) = &key
+    let (SymmetricCipherKey::Aes128 { key: aes_key }
+    | SymmetricCipherKey::Aes192 { key: aes_key }
+    | SymmetricCipherKey::Aes256 { key: aes_key }) = &key
     else {
         unreachable!()
     };
+    let dec_key = aes_key.dec_key();
 
     let mut iv = {
         let mut iv = [0u8; AES_CBC_IV_LEN];
@@ -137,12 +140,13 @@ pub(super) fn encrypt_cfb_mode(
     context: EncryptionContext,
     in_out: &mut [u8],
 ) -> Result<DecryptionContext, Unspecified> {
-    let (SymmetricCipherKey::Aes128 { enc_key, .. }
-    | SymmetricCipherKey::Aes192 { enc_key, .. }
-    | SymmetricCipherKey::Aes256 { enc_key, .. }) = &key
+    let (SymmetricCipherKey::Aes128 { key: aes_key }
+    | SymmetricCipherKey::Aes192 { key: aes_key }
+    | SymmetricCipherKey::Aes256 { key: aes_key }) = &key
     else {
         unreachable!()
     };
+    let enc_key = aes_key.enc_key();
 
     let mut iv = {
         let mut iv = [0u8; AES_CFB_IV_LEN];
@@ -170,12 +174,13 @@ pub(super) fn decrypt_cfb_mode<'in_out>(
     context: DecryptionContext,
     in_out: &'in_out mut [u8],
 ) -> Result<&'in_out mut [u8], Unspecified> {
-    let (SymmetricCipherKey::Aes128 { enc_key, .. }
-    | SymmetricCipherKey::Aes192 { enc_key, .. }
-    | SymmetricCipherKey::Aes256 { enc_key, .. }) = &key
+    let (SymmetricCipherKey::Aes128 { key: aes_key }
+    | SymmetricCipherKey::Aes192 { key: aes_key }
+    | SymmetricCipherKey::Aes256 { key: aes_key }) = &key
     else {
         unreachable!()
     };
+    let enc_key = aes_key.enc_key();
 
     let mut iv = {
         let mut iv = [0u8; AES_CFB_IV_LEN];
@@ -206,12 +211,13 @@ pub(super) fn encrypt_ecb_mode(
         return Err(Unspecified);
     }
 
-    let (SymmetricCipherKey::Aes128 { enc_key, .. }
-    | SymmetricCipherKey::Aes192 { enc_key, .. }
-    | SymmetricCipherKey::Aes256 { enc_key, .. }) = &key
+    let (SymmetricCipherKey::Aes128 { key: aes_key }
+    | SymmetricCipherKey::Aes192 { key: aes_key }
+    | SymmetricCipherKey::Aes256 { key: aes_key }) = &key
     else {
         unreachable!()
     };
+    let enc_key = aes_key.enc_key();
 
     let mut in_out_iter = in_out.chunks_exact_mut(AES_BLOCK_LEN);
 
@@ -236,12 +242,13 @@ pub(super) fn decrypt_ecb_mode<'in_out>(
         return Err(Unspecified);
     }
 
-    let (SymmetricCipherKey::Aes128 { dec_key, .. }
-    | SymmetricCipherKey::Aes192 { dec_key, .. }
-    | SymmetricCipherKey::Aes256 { dec_key, .. }) = &key
+    let (SymmetricCipherKey::Aes128 { key: aes_key }
+    | SymmetricCipherKey::Aes192 { key: aes_key }
+    | SymmetricCipherKey::Aes256 { key: aes_key }) = &key
     else {
         unreachable!()
     };
+    let dec_key = aes_key.dec_key();
 
     {
         let mut in_out_iter = in_out.chunks_exact_mut(AES_BLOCK_LEN);
@@ -444,12 +451,13 @@ pub(super) fn encrypt_ofb_mode(
     context: EncryptionContext,
     in_out: &mut [u8],
 ) -> Result<DecryptionContext, Unspecified> {
-    let (SymmetricCipherKey::Aes128 { enc_key, .. }
-    | SymmetricCipherKey::Aes192 { enc_key, .. }
-    | SymmetricCipherKey::Aes256 { enc_key, .. }) = &key
+    let (SymmetricCipherKey::Aes128 { key: aes_key }
+    | SymmetricCipherKey::Aes192 { key: aes_key }
+    | SymmetricCipherKey::Aes256 { key: aes_key }) = &key
     else {
         unreachable!()
     };
+    let enc_key = aes_key.enc_key();
 
     let mut iv = {
         let mut iv = [0u8; AES_OFB_IV_LEN];
@@ -487,9 +495,10 @@ mod tests {
             0x4f, 0x3c,
         ];
         let key = SymmetricCipherKey::aes128(&key_bytes).unwrap();
-        let SymmetricCipherKey::Aes128 { enc_key, .. } = &key else {
+        let SymmetricCipherKey::Aes128 { key: aes_key } = &key else {
             unreachable!()
         };
+        let enc_key = aes_key.enc_key();
         let plaintext: Vec<u8> = (0..64u8).collect();
 
         let run = |input: &[u8], enc: i32, chunk_len: usize| {
