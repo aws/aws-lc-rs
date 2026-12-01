@@ -27,7 +27,7 @@ pub(crate) mod sec1 {
     };
     use crate::error::Unspecified;
     use crate::ptr::{ConstPointer, DetachableLcPtr, LcPtr};
-    use std::ptr::{null, null_mut};
+    use core::ptr::{null, null_mut};
 
     pub(crate) fn parse_sec1_public_point(
         key_bytes: &[u8],

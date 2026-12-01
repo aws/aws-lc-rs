@@ -12,7 +12,7 @@ pub(in crate::rsa) mod rfc8017 {
     use crate::cbs;
     use crate::error::{KeyRejected, Unspecified};
     use crate::ptr::{DetachableLcPtr, LcPtr};
-    use std::ptr::null_mut;
+    use core::ptr::null_mut;
 
     /// DER encode a RSA public key to `RSAPublicKey` structure.
     pub(in crate::rsa) fn encode_public_key_der(

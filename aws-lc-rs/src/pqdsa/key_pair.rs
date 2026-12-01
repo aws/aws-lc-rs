@@ -13,8 +13,8 @@ use crate::pqdsa::signature::{PqdsaSigningAlgorithm, PublicKey};
 use crate::pqdsa::validate_pqdsa_evp_key;
 use crate::ptr::LcPtr;
 use crate::signature::KeyPair;
+use core::ffi::c_int;
 use core::fmt::{Debug, Formatter};
-use std::ffi::c_int;
 
 /// A PQDSA (Post-Quantum Digital Signature Algorithm) key pair, used for signing and verification.
 #[derive(Clone)]
@@ -27,7 +27,7 @@ pub struct PqdsaKeyPair {
 
 #[allow(clippy::missing_fields_in_debug)]
 impl Debug for PqdsaKeyPair {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("PqdsaKeyPair")
             .field("algorithm", &self.algorithm)
             .finish()
@@ -46,7 +46,7 @@ impl KeyPair for PqdsaKeyPair {
 pub struct PqdsaPrivateKey<'a>(pub(crate) &'a PqdsaKeyPair);
 
 impl Debug for PqdsaPrivateKey<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str(&format!("PqdsaPrivateKey({:?})", self.0.algorithm.0.id))
     }
 }

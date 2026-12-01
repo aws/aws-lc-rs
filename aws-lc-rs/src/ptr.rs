@@ -7,7 +7,7 @@ use crate::aws_lc::{
     RSA_free, BIGNUM, CMAC_CTX, ECDSA_SIG, EC_GROUP, EC_KEY, EC_POINT, EVP_AEAD_CTX,
     EVP_CIPHER_CTX, EVP_PKEY, EVP_PKEY_CTX, RSA,
 };
-use std::marker::PhantomData;
+use core::marker::PhantomData;
 
 pub(crate) type LcPtr<T> = ManagedPointer<*mut T>;
 pub(crate) type DetachableLcPtr<T> = DetachablePointer<*mut T>;

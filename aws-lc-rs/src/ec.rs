@@ -21,7 +21,7 @@ use crate::fips::indicator_check;
 use crate::ptr::{ConstPointer, LcPtr};
 use crate::signature::Signature;
 use core::ffi::c_int;
-use std::ptr::null;
+use core::ptr::null;
 
 pub(crate) mod encoding;
 pub(crate) mod key_pair;

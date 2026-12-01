@@ -333,8 +333,8 @@ pub use crate::rsa::{
     KeyPair as RsaKeyPair, PublicKey as RsaSubjectPublicKey,
     PublicKeyComponents as RsaPublicKeyComponents, RsaParameters,
 };
+use core::any::{Any, TypeId};
 use core::fmt::{Debug, Formatter};
-use std::any::{Any, TypeId};
 #[cfg(feature = "ring-sig-verify")]
 use untrusted::Input;
 

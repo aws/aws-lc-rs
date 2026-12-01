@@ -5,7 +5,7 @@
 
 use core::fmt;
 use core::fmt::{Debug, Formatter};
-use std::marker::PhantomData;
+use core::marker::PhantomData;
 
 #[cfg(feature = "ring-sig-verify")]
 use untrusted::Input;
