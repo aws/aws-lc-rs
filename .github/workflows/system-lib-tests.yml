@@ -122,6 +122,23 @@ jobs:
             -DCMAKE_INSTALL_PREFIX="${PWD}/install-dist-pkg"
           cmake --build build-dist-pkg --target install -j
 
+      # Unlike the shared overlay above, this gets its own prefix: the test
+      # that consumes it needs an AWS-LC with no static library at all.
+      - name: Build and install shared AWS-LC dist package without OpenSSL shim
+        if: runner.os == 'Linux'
+        run: |
+          cmake -S aws-lc-sys/aws-lc -B build-dist-pkg-shared \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
+            -DBUILD_TOOL=OFF \
+            -DDISABLE_GO=ON \
+            -DBUILD_SHARED_LIBS=ON \
+            -DGENERATE_RUST_BINDINGS=ON \
+            -DENABLE_DIST_PKG=ON \
+            -DENABLE_DIST_PKG_OPENSSL_SHIM=OFF \
+            -DCMAKE_INSTALL_PREFIX="${PWD}/install-dist-pkg-shared"
+          cmake --build build-dist-pkg-shared --target install -j
+
       - name: Upload install artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -130,6 +147,7 @@ jobs:
             install/
             install-prefixed/
             install-dist-pkg/
+            install-dist-pkg-shared/
           retention-days: 1
 
   build-aws-lc-windows:
@@ -709,6 +727,18 @@ jobs:
   # variables and pkg-config. The aws-lc/ submodule is intentionally not
   # initialized, so a failure to auto-detect cannot silently fall back to a
   # source build -- it hard-fails here.
+  #
+  # The *_cohabiting rows install AWS-LC's dist package into a prefix that
+  # OpenSSL already occupies, and reach it through OPENSSL_DIR, pkg-config, or
+  # the explicit AWS_LC_SYS_SYSTEM_DIR. Each must link AWS-LC's include/aws-lc
+  # headers and libcrypto-awslc, not the OpenSSL headers and libcrypto beside
+  # them.
+  #
+  # The *_cohabiting_shared row does the same with an AWS-LC that has no static
+  # library, and requests no link form, so the default static preference finds
+  # only OpenSSL's libcrypto.a. It must link libcrypto-awslc dynamically instead
+  # of that archive, and it runs the aws-lc-rs tests so the result is really
+  # linked and loaded.
   # ---------------------------------------------------------------------------
   test-autodetect-unix:
     if: github.repository_owner == 'aws'
@@ -731,6 +761,22 @@ jobs:
             config:
               name: "pkg-config (AWS-LC dist package)"
               mechanism: pkgconfig_dist
+          - os: ubuntu-latest
+            config:
+              name: "OPENSSL_DIR (AWS-LC dist package cohabiting with OpenSSL)"
+              mechanism: openssl_dir_cohabiting
+          - os: ubuntu-latest
+            config:
+              name: "pkg-config (AWS-LC dist package cohabiting with OpenSSL)"
+              mechanism: pkgconfig_cohabiting
+          - os: ubuntu-latest
+            config:
+              name: "AWS_LC_SYS_SYSTEM_DIR (AWS-LC dist package cohabiting with OpenSSL)"
+              mechanism: system_dir_cohabiting
+          - os: ubuntu-latest
+            config:
+              name: "OPENSSL_DIR (shared AWS-LC dist package cohabiting with OpenSSL)"
+              mechanism: openssl_dir_cohabiting_shared
     steps:
       # No submodule: a missed detection cannot fall through to a source build.
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -775,6 +821,27 @@ jobs:
             fi
           }
 
+          # Copies a dist package ($1, an artifact directory) into a prefix and
+          # adds the runner's OpenSSL headers and libcrypto.a beside AWS-LC's
+          # libcrypto ($2, its file name), so the unsuffixed names there are
+          # OpenSSL's.
+          setup_cohabiting_prefix() {
+            cohabiting_dir="$RUNNER_TEMP/aws-lc-cohabiting"
+            cp -R "$ARTIFACTS_DIR/$1" "$cohabiting_dir"
+            local awslc_crypto openssl_crypto
+            awslc_crypto="$(find "$cohabiting_dir" -name "$2" -print -quit)"
+            openssl_crypto="$(gcc -print-file-name=libcrypto.a)"
+            if [ -z "$awslc_crypto" ] || [ ! -f "$openssl_crypto" ] || [ ! -d /usr/include/openssl ]; then
+              echo "::error::Cannot assemble a prefix shared by AWS-LC and OpenSSL: it needs $2 from the $1 artifact, and the runner's libssl-dev."
+              exit 1
+            fi
+            cohabiting_lib_dir="$(dirname "$awslc_crypto")"
+            cp -R /usr/include/openssl "$cohabiting_dir/include/openssl"
+            cp "$openssl_crypto" "$cohabiting_lib_dir/libcrypto.a"
+          }
+
+          cargo_args=(build -p aws-lc-sys)
+
           case "${{ matrix.config.mechanism }}" in
             openssl_dir)
               export OPENSSL_DIR="$install_dir"
@@ -798,20 +865,53 @@ jobs:
               install_dir="$ARTIFACTS_DIR/install-dist-pkg"
               setup_pkg_config_path "$install_dir"
               ;;
+            openssl_dir_cohabiting)
+              setup_cohabiting_prefix install-dist-pkg libcrypto-awslc.a
+              export OPENSSL_DIR="$cohabiting_dir"
+              ;;
+            pkgconfig_cohabiting)
+              setup_cohabiting_prefix install-dist-pkg libcrypto-awslc.a
+              setup_pkg_config_path "$cohabiting_dir"
+              ;;
+            system_dir_cohabiting)
+              setup_cohabiting_prefix install-dist-pkg libcrypto-awslc.a
+              export AWS_LC_SYS_SYSTEM_DIR="$cohabiting_dir"
+              ;;
+            openssl_dir_cohabiting_shared)
+              setup_cohabiting_prefix install-dist-pkg-shared libcrypto-awslc.so
+              export OPENSSL_DIR="$cohabiting_dir"
+              # Request no link form: the default static preference then finds
+              # only OpenSSL's libcrypto.a, which must not be linked.
+              unset AWS_LC_SYS_STATIC
+              # The aws-lc-rs test binary loads libcrypto-awslc at run time.
+              export LD_LIBRARY_PATH="$cohabiting_lib_dir"
+              cargo_args=(test -p aws-lc-rs --lib)
+              ;;
           esac
-          cargo build -vv -p aws-lc-sys 2>&1 | tee cargo.log
+          cargo "${cargo_args[@]}" -vv 2>&1 | tee cargo.log
           if ! grep -q 'Using system-installed AWS-LC from' cargo.log; then
-            echo '::error::Auto-detection did not adopt the system AWS-LC (system-library code path not entered).'
+            echo '::error::The system AWS-LC was not adopted (system-library code path not entered).'
+            exit 1
+          fi
+          case "${{ matrix.config.mechanism }}" in
+            *_cohabiting) expected_link='static=crypto-awslc' ;;
+            *_cohabiting_shared) expected_link='dylib=crypto-awslc' ;;
+            *) expected_link= ;;
+          esac
+          if [ -n "$expected_link" ] && ! grep -q "cargo:rustc-link-lib=${expected_link}\$" cargo.log; then
+            echo "::error::Expected AWS-LC's libcrypto-awslc to be linked as ${expected_link}; the unsuffixed libcrypto in this prefix is OpenSSL's."
             exit 1
           fi
 
   # ---------------------------------------------------------------------------
-  # Auto-detection (Unix, shared + final link): test-autodetect-unix forces the
-  # static link form and only `cargo build`s aws-lc-sys (an rlib, never finally
-  # linked). This job closes that gap on Linux by forcing the *shared* link form
-  # (AWS_LC_SYS_STATIC=0) and running the aws-lc-rs test binary, so a real
-  # executable is linked and loads the auto-detected libcrypto.so discovered via
-  # pkg-config. LD_LIBRARY_PATH lets the test binary find the .so at runtime.
+  # Auto-detection (Unix, shared + final link): apart from its
+  # *_cohabiting_shared row, test-autodetect-unix forces the static link form
+  # and only `cargo build`s aws-lc-sys (an rlib, never finally linked). This job
+  # closes that gap for a conventional install on Linux by forcing the *shared*
+  # link form (AWS_LC_SYS_STATIC=0) and running the aws-lc-rs test binary, so a
+  # real executable is linked and loads the auto-detected libcrypto.so
+  # discovered via pkg-config. LD_LIBRARY_PATH lets the test binary find the .so
+  # at runtime.
   # ---------------------------------------------------------------------------
   test-autodetect-shared-unix:
     if: github.repository_owner == 'aws'

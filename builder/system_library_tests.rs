@@ -671,6 +671,185 @@ fn test_check_dependencies_missing_lib_dir() {
 }
 
 // -------------------------------------------------------------------------
+// Cohabiting layout (`include/aws-lc` + `-awslc` libraries)
+// -------------------------------------------------------------------------
+
+/// AWS-LC's dist package installed into a prefix that OpenSSL already
+/// occupies: OpenSSL's `include/openssl` and unsuffixed static libraries next
+/// to AWS-LC's `include/aws-lc` headers and conventional bindings. The
+/// AWS-LC libraries are left to the caller.
+fn cohabiting_install_alongside_openssl() -> FakeInstall {
+    let fx = FakeInstall::new()
+        .mkdir("share/rust")
+        .touch_lib("libcrypto.a")
+        .touch_lib("libssl.a");
+    write_base_h(&fx.root.join("include"), "// OpenSSL\n");
+    write_base_h(
+        &fx.root.join("include").join("aws-lc"),
+        "#define OPENSSL_IS_AWSLC 1\n#define AWSLC_VERSION_NUMBER_STRING \"99.0.0\"\n",
+    );
+    std::fs::write(
+        fx.root
+            .join("share")
+            .join("rust")
+            .join("aws_lc_bindings.rs"),
+        b"// bindings",
+    )
+    .unwrap();
+    fx
+}
+
+#[test]
+fn test_is_cohabiting_include_dir() {
+    let prefix = PathBuf::from("prefix");
+    assert!(is_cohabiting_include_dir(
+        &prefix.join("include").join("aws-lc")
+    ));
+    assert!(is_cohabiting_include_dir(Path::new(
+        "prefix/include/aws-lc/"
+    )));
+    assert!(!is_cohabiting_include_dir(&prefix.join("include")));
+    assert!(!is_cohabiting_include_dir(&prefix.join("aws-lc")));
+    assert!(!is_cohabiting_include_dir(
+        &prefix.join("headers").join("aws-lc")
+    ));
+}
+
+#[test]
+fn test_prefix_include_dir_prefers_cohabiting_headers() {
+    let fx = cohabiting_install_alongside_openssl();
+    assert_eq!(
+        prefix_include_dir(&fx.root),
+        fx.root.join("include").join("aws-lc")
+    );
+}
+
+#[test]
+fn test_prefix_include_dir_ignores_cohabiting_dir_without_headers() {
+    // An `include/aws-lc` that doesn't hold `openssl/base.h` (e.g. some other
+    // package's headers) must not shadow a conventional install.
+    let fx = FakeInstall::new().mkdir("include/aws-lc");
+    write_base_h(&fx.root.join("include"), "#define OPENSSL_IS_AWSLC 1\n");
+    assert_eq!(prefix_include_dir(&fx.root), fx.root.join("include"));
+
+    let fx = FakeInstall::new();
+    assert_eq!(prefix_include_dir(&fx.root), fx.root.join("include"));
+}
+
+#[test]
+#[cfg(not(feature = "fips"))]
+fn test_cohabiting_prefix_links_awslc_not_openssl() {
+    // The explicit `SYSTEM_DIR` path: the prefix resolves to AWS-LC's headers
+    // and suffixed libraries even though OpenSSL's sit alongside them.
+    let _env = setup_test_env();
+    let fx = cohabiting_install_alongside_openssl()
+        .touch_lib("libcrypto-awslc.a")
+        .touch_lib("libssl-awslc.a");
+
+    // Version checking ON, so validation reads the AWS-LC marker from the
+    // cohabiting headers rather than OpenSSL's `include/openssl/base.h`.
+    let sys = SystemLib::new(PathBuf::from("."), fx.root.clone(), None, false);
+    sys.probe()
+        .expect("cohabiting install should probe successfully");
+
+    let crypto = sys.crypto_lib.borrow();
+    let crypto = crypto.as_ref().unwrap();
+    assert_eq!(crypto.name, "crypto-awslc");
+    assert_eq!(crypto.path, fx.lib_dir().join("libcrypto-awslc.a"));
+    if cfg!(feature = "ssl") {
+        assert_eq!(sys.ssl_lib.borrow().as_ref().unwrap().name, "ssl-awslc");
+    }
+}
+
+#[test]
+fn test_cohabiting_prefix_never_falls_back_to_unsuffixed_libs() {
+    // AWS-LC's libraries are shared-only while OpenSSL's are static: with no
+    // link form requested, the preferred static form must not pull in
+    // OpenSSL's `libcrypto.a`.
+    let _env = setup_test_env();
+    let fx = cohabiting_install_alongside_openssl();
+    let lib_dir = fx.lib_dir();
+    for name in ["crypto-awslc", "ssl-awslc"] {
+        std::fs::write(
+            lib_dir.join(OutputLibType::Dynamic.library_filename(name)),
+            b"",
+        )
+        .unwrap();
+    }
+
+    let sys = SystemLib::new(PathBuf::from("."), fx.root.clone(), None, true);
+    sys.check_dependencies().unwrap();
+    let crypto = sys.crypto_lib.borrow();
+    let crypto = crypto.as_ref().unwrap();
+    assert_eq!(crypto.name, "crypto-awslc");
+    assert!(matches!(crypto.lib_type, OutputLibType::Dynamic));
+}
+
+#[test]
+fn test_cohabiting_prefix_without_awslc_libs_is_error() {
+    let _env = setup_test_env();
+    let fx = cohabiting_install_alongside_openssl();
+
+    let sys = SystemLib::new(PathBuf::from("."), fx.root.clone(), None, true);
+    let err = sys.check_dependencies().unwrap_err();
+    assert!(err.contains("No crypto library found"), "{err}");
+    assert!(err.contains("libcrypto-awslc.a"), "{err}");
+    assert!(!err.contains("libcrypto.a"), "{err}");
+}
+
+/// Asserts that the cohabiting MSVC install in `fx` resolves to AWS-LC's
+/// headers and `crypto-awslc.lib`, linked as `lib_type`.
+fn assert_msvc_cohabiting_resolves(fx: &FakeInstall, lib_type: OutputLibType) {
+    let sys = SystemLib::new(PathBuf::from("."), fx.root.clone(), None, true);
+    sys.check_dependencies().unwrap();
+    assert_eq!(
+        sys.layout.include_dir,
+        fx.root.join("include").join("aws-lc")
+    );
+    let crypto = sys.crypto_lib.borrow();
+    let crypto = crypto.as_ref().unwrap();
+    assert_eq!(crypto.name, "crypto-awslc");
+    assert!(
+        crypto.lib_type == lib_type,
+        "expected {} linkage, got {}",
+        lib_type.description(),
+        crypto.lib_type.description()
+    );
+    assert_eq!(crypto.path, fx.lib_dir().join("crypto-awslc.lib"));
+}
+
+#[test]
+fn test_msvc_cohabiting_prefix_links_static_awslc() {
+    // On MSVC every library is `{name}.lib`, so the unsuffixed `crypto.lib`
+    // beside AWS-LC's differs only by name.
+    let _env = setup_test_env_with_target("windows", "msvc");
+    let fx = cohabiting_install_alongside_openssl()
+        .touch_lib("crypto.lib")
+        .touch_lib("ssl.lib")
+        .touch_lib("crypto-awslc.lib")
+        .touch_lib("ssl-awslc.lib");
+
+    assert_msvc_cohabiting_resolves(&fx, OutputLibType::Static);
+}
+
+#[test]
+fn test_msvc_cohabiting_prefix_links_shared_awslc_over_static_unsuffixed() {
+    // AWS-LC is shared (its import library has a sibling `bin/*.dll`) while
+    // the unsuffixed `crypto.lib` is a static archive. The preferred static
+    // form must not pull in the unsuffixed library.
+    let _env = setup_test_env_with_target("windows", "msvc");
+    let fx = cohabiting_install_alongside_openssl()
+        .touch_lib("crypto.lib")
+        .touch_lib("ssl.lib")
+        .touch_lib("crypto-awslc.lib")
+        .touch_lib("ssl-awslc.lib")
+        .touch_bin("crypto-awslc.dll")
+        .touch_bin("ssl-awslc.dll");
+
+    assert_msvc_cohabiting_resolves(&fx, OutputLibType::Dynamic);
+}
+
+// -------------------------------------------------------------------------
 // resolve_bindings
 // -------------------------------------------------------------------------
 

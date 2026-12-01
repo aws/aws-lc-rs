@@ -43,13 +43,44 @@ pub(crate) struct InstallLayout {
     marker_dir: PathBuf,
 }
 
+/// Subdirectory of `<prefix>/include` holding AWS-LC's headers in its
+/// cohabiting layout, which `-DENABLE_DIST_PKG=ON` installs so AWS-LC can share
+/// a prefix with OpenSSL. That layout is always paired with `-awslc`-suffixed
+/// library names (see `COHABITING_CRYPTO_LIB_CANDIDATES`).
+const COHABITING_INCLUDE_SUBDIR: &str = "aws-lc";
+
+/// Returns `true` when `include_dir` is a cohabiting `<prefix>/include/aws-lc`.
+pub(crate) fn is_cohabiting_include_dir(include_dir: &Path) -> bool {
+    include_dir.file_name().and_then(|name| name.to_str()) == Some(COHABITING_INCLUDE_SUBDIR)
+        && include_dir
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            == Some("include")
+}
+
+/// Header directory for an install prefix: the cohabiting
+/// `<prefix>/include/aws-lc` when it holds `openssl/base.h`, otherwise
+/// `<prefix>/include`. The cohabiting directory wins because, in a prefix
+/// shared with OpenSSL, `<prefix>/include/openssl` holds OpenSSL's headers.
+pub(crate) fn prefix_include_dir(prefix: &Path) -> PathBuf {
+    let include_dir = prefix.join("include");
+    let cohabiting = include_dir.join(COHABITING_INCLUDE_SUBDIR);
+    if cohabiting.join("openssl").join("base.h").is_file() {
+        cohabiting
+    } else {
+        include_dir
+    }
+}
+
 impl InstallLayout {
     /// Layout for a conventional single-prefix install: headers at
-    /// `<prefix>/include`, libraries under `<prefix>/lib64` (preferred on
+    /// `<prefix>/include` (or the cohabiting `<prefix>/include/aws-lc`, see
+    /// [`prefix_include_dir`]), libraries under `<prefix>/lib64` (preferred on
     /// 64-bit targets when present) then `<prefix>/lib`, bindings under
     /// `<prefix>/share/rust`.
     pub(crate) fn from_prefix(prefix: PathBuf) -> Self {
-        let include_dir = prefix.join("include");
+        let include_dir = prefix_include_dir(&prefix);
         let mut lib_dirs = Vec::new();
         // Cargo always sets CARGO_CFG_TARGET_POINTER_WIDTH for build scripts.
         let target_is_64bit =
@@ -83,6 +114,19 @@ impl InstallLayout {
             lib_dirs,
             bindings_prefix,
             marker_dir,
+        }
+    }
+
+    /// Candidate libcrypto and libssl names for this layout, in preference
+    /// order.
+    fn lib_candidates(&self) -> (&'static [&'static str], &'static [&'static str]) {
+        if is_cohabiting_include_dir(&self.include_dir) {
+            (
+                COHABITING_CRYPTO_LIB_CANDIDATES,
+                COHABITING_SSL_LIB_CANDIDATES,
+            )
+        } else {
+            (CRYPTO_LIB_CANDIDATES, SSL_LIB_CANDIDATES)
         }
     }
 }
@@ -178,12 +222,13 @@ impl Builder for SystemLib {
         // Track the most-informative error we encounter so that when no
         // candidate lib_dir works we surface the actionable resolver error
         let mut last_err: Option<String> = None;
+        let (crypto_candidates, ssl_candidates) = self.layout.lib_candidates();
         for lib_dir in &self.layout.lib_dirs {
             let crypto_lib = match resolve_library(
                 lib_dir.as_path(),
                 requested_lib_type,
                 "crypto",
-                CRYPTO_LIB_CANDIDATES,
+                crypto_candidates,
             ) {
                 Ok(lib) => lib,
                 Err(e) => {
@@ -196,7 +241,7 @@ impl Builder for SystemLib {
                     lib_dir.as_path(),
                     requested_lib_type,
                     "ssl",
-                    SSL_LIB_CANDIDATES,
+                    ssl_candidates,
                 ) {
                     Ok(lib) => lib,
                     Err(e) => {
@@ -676,6 +721,19 @@ const CRYPTO_LIB_CANDIDATES: &[&str] = &["crypto", "crypto-awslc"];
 /// Candidate bare library names for libssl, in preference order.
 /// See `CRYPTO_LIB_CANDIDATES` for the rationale.
 const SSL_LIB_CANDIDATES: &[&str] = &["ssl", "ssl-awslc"];
+
+/// Candidate libcrypto names when the headers use the cohabiting
+/// `include/aws-lc` layout. AWS-LC installs that layout only together with the
+/// `-awslc` suffix, whose purpose is to share a prefix with OpenSSL, so an
+/// unsuffixed `crypto` there belongs to OpenSSL and must never be linked.
+/// Reordering is not enough: `resolve_library` tries every name in the
+/// preferred linkage first, so a static OpenSSL `libcrypto.a` would still beat
+/// a shared-only `libcrypto-awslc`.
+const COHABITING_CRYPTO_LIB_CANDIDATES: &[&str] = &["crypto-awslc"];
+
+/// Candidate libssl names for the cohabiting layout.
+/// See `COHABITING_CRYPTO_LIB_CANDIDATES` for the rationale.
+const COHABITING_SSL_LIB_CANDIDATES: &[&str] = &["ssl-awslc"];
 
 /// Resolves a library, choosing the linkage form based on `requested_lib_type`.
 ///

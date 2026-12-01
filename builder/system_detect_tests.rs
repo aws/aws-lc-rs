@@ -258,3 +258,85 @@ fn test_detect_derives_include_from_openssl_dir_when_only_lib_set() {
 
     assert!(detect_system_awslc(Path::new(".")).is_some());
 }
+
+/// Writes AWS-LC's dist package into `prefix` as if OpenSSL already occupied
+/// it: OpenSSL's `include/openssl` next to AWS-LC's `include/aws-lc`, and both
+/// projects' static libraries in `lib_dir`.
+#[cfg(not(feature = "fips"))]
+fn write_install_cohabiting_with_openssl(prefix: &Path, lib_dir: &Path) {
+    write_base_h(&prefix.join("include"), "// OpenSSL\n");
+    write_base_h(
+        &prefix.join("include").join("aws-lc"),
+        "#define OPENSSL_IS_AWSLC 1\n#define AWSLC_VERSION_NUMBER_STRING \"99.0.0\"\n",
+    );
+    std::fs::create_dir_all(lib_dir).unwrap();
+    for lib in [
+        "libcrypto.a",
+        "libssl.a",
+        "libcrypto-awslc.a",
+        "libssl-awslc.a",
+    ] {
+        std::fs::write(lib_dir.join(lib), b"").unwrap();
+    }
+    let bindings_dir = prefix.join("share").join("rust");
+    std::fs::create_dir_all(&bindings_dir).unwrap();
+    std::fs::write(bindings_dir.join("aws_lc_bindings.rs"), b"// bindings").unwrap();
+}
+
+/// Asserts that detection adopted AWS-LC's suffixed libcrypto, not OpenSSL's.
+#[cfg(not(feature = "fips"))]
+fn assert_detects_awslc_libcrypto() {
+    let sys = detect_system_awslc(Path::new(".")).expect("AWS-LC should be detected");
+    let crypto = sys.crypto_lib.borrow();
+    assert_eq!(crypto.as_ref().unwrap().name, "crypto-awslc");
+}
+
+#[test]
+#[cfg(not(feature = "fips"))]
+fn test_detect_openssl_dir_cohabiting_with_openssl() {
+    let temp = tempfile::tempdir().unwrap();
+    let prefix = temp.path().join("prefix");
+    write_install_cohabiting_with_openssl(&prefix, &prefix.join("lib"));
+
+    let _env = detect_env(&openssl_dir_vars(prefix.to_str().unwrap()));
+    assert_detects_awslc_libcrypto();
+}
+
+#[test]
+#[cfg(not(feature = "fips"))]
+fn test_detect_include_lib_split_cohabiting_with_openssl() {
+    let temp = tempfile::tempdir().unwrap();
+    let prefix = temp.path().join("prefix");
+    let lib_dir = prefix.join("lib");
+    write_install_cohabiting_with_openssl(&prefix, &lib_dir);
+
+    let include_dir = prefix.join("include").join("aws-lc");
+    let inc = include_dir.to_str().unwrap();
+    let lib = lib_dir.to_str().unwrap();
+    let _env = detect_env(&[
+        ("OPENSSL_INCLUDE_DIR", inc),
+        ("OPENSSL_INCLUDE_DIR_testarch", inc),
+        ("OPENSSL_LIB_DIR", lib),
+        ("OPENSSL_LIB_DIR_testarch", lib),
+    ]);
+    assert_detects_awslc_libcrypto();
+}
+
+#[test]
+#[cfg(not(feature = "fips"))]
+fn test_detect_derives_cohabiting_include_from_openssl_dir_when_only_lib_set() {
+    // The libraries live only in OPENSSL_LIB_DIR, so the OPENSSL_DIR candidate
+    // is rejected and adoption proves the split candidate derived its include
+    // dir from OPENSSL_DIR's cohabiting headers, not OpenSSL's.
+    let temp = tempfile::tempdir().unwrap();
+    let prefix = temp.path().join("prefix");
+    let lib_dir = temp.path().join("separate-libs");
+    write_install_cohabiting_with_openssl(&prefix, &lib_dir);
+
+    let lib = lib_dir.to_str().unwrap();
+    let mut env: Vec<(&str, &str)> = openssl_dir_vars(prefix.to_str().unwrap()).to_vec();
+    env.push(("OPENSSL_LIB_DIR", lib));
+    env.push(("OPENSSL_LIB_DIR_testarch", lib));
+    let _env = detect_env(&env);
+    assert_detects_awslc_libcrypto();
+}
