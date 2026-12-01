@@ -839,6 +839,9 @@ jobs:
           # Not exportable by a POSIX shell, but inheritable from a parent process (setenv).
           - env_name: CFLAGS_x86_64-unknown-linux-gnu
             env_value: '-O3'
+          # Read by cc >= 1.12.0, which places it last when no CFLAGS form is set (#1328).
+          - env_name: CPPFLAGS
+            env_value: '-O2'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
