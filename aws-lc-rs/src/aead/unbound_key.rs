@@ -241,6 +241,7 @@ impl UnboundKey {
         Ok(())
     }
 
+    #[cfg(feature = "alloc")]
     #[inline]
     #[allow(clippy::needless_pass_by_value)]
     pub(crate) fn seal_out_of_place_append(

@@ -968,6 +968,8 @@ impl LessSafeKey {
     /// # Errors
     /// `error::Unspecified` if the encryption operation fails; `out` then keeps its
     /// length and contents.
+    #[cfg(feature = "alloc")]
+    #[cfg_attr(aws_lc_rs_docsrs, doc(cfg(feature = "alloc")))]
     #[inline]
     #[allow(clippy::needless_pass_by_value)]
     pub fn seal_out_of_place_append<A>(

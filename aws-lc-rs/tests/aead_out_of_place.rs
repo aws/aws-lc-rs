@@ -4,8 +4,7 @@
 #![forbid(unsafe_code)]
 
 use aws_lc_rs::aead::{
-    Aad, Algorithm, LessSafeKey, Nonce, UnboundKey, AES_128_GCM, AES_128_GCM_SIV, AES_256_GCM,
-    CHACHA20_POLY1305,
+    Aad, Algorithm, LessSafeKey, Nonce, UnboundKey, AES_128_GCM, AES_256_GCM, CHACHA20_POLY1305,
 };
 
 /// A byte no algorithm here will produce for a whole buffer, so a buffer the cipher
@@ -258,6 +257,7 @@ fn a_length_mismatch_is_refused_before_the_output_is_touched() {
     );
 }
 
+#[cfg(feature = "alloc")]
 #[test]
 fn appending_matches_the_scatter_seal() {
     for alg in [&AES_128_GCM, &AES_256_GCM, &CHACHA20_POLY1305] {
@@ -334,8 +334,11 @@ fn appending_matches_the_scatter_seal() {
     }
 }
 
+#[cfg(feature = "alloc")]
 #[test]
 fn a_refused_append_leaves_the_output_alone() {
+    use aws_lc_rs::aead::AES_128_GCM_SIV;
+
     // AES-GCM-SIV takes no `extra_in`. The refusal comes from inside
     // EVP_AEAD_CTX_seal_scatter, after it was handed the spare capacity: the length of
     // `out` must not have moved over what it wrote there.

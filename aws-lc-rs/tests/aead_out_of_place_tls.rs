@@ -221,6 +221,7 @@ fn wrong_buffer_lengths_are_refused() {
     }
 }
 
+#[cfg(feature = "alloc")]
 #[test]
 fn appending_matches_the_scatter_seal() {
     for (alg, protocol) in MATRIX {
@@ -297,6 +298,7 @@ fn appending_matches_the_scatter_seal() {
     }
 }
 
+#[cfg(feature = "alloc")]
 #[test]
 fn a_refused_append_leaves_the_output_alone() {
     // The refusal of a replayed nonce comes from inside the AEAD, after it was handed the
