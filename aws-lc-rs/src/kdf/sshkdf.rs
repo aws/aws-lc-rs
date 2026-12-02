@@ -245,6 +245,7 @@ pub fn sshkdf(
             out_len,
         )
     }) {
+        crate::buffer::cleanse(output);
         return Err(Unspecified);
     }
     Ok(())

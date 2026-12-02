@@ -404,6 +404,7 @@ mod tests {
             &mut output
         )
         .is_err());
+        output.fill(0xff);
         assert!(sshkdf(
             get_sshkdf_algorithm(SshkdfAlgorithmId::Sha256).expect("algorithm supported"),
             &[],
@@ -413,6 +414,7 @@ mod tests {
             &mut output
         )
         .is_err());
+        assert_eq!(output, [0u8; 16]);
     }
 
     #[test]
