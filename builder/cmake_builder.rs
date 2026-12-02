@@ -1,15 +1,17 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
-use crate::cc_builder::{asm_debug_prefix_map_flag, CcBuilder};
+use crate::cc_builder::{
+    asm_debug_prefix_map_flag, cc_env_flags_names, is_optimization_flag, CcBuilder,
+};
 use crate::OutputLib::{Crypto, Ssl};
 use crate::{
     allow_prebuilt_nasm, cargo_env, effective_target, emit_warning, execute_command,
-    export_crate_compilers, get_crate_cflags, is_crt_static, is_fips_build, is_fips_crate,
-    is_no_asm, is_no_pregenerated_src, is_small, optional_env, optional_env_optional_crate_target,
-    sanitizer, set_env, set_env_for_target, should_build_jitter_entropy, target, target_arch,
-    target_env, target_is_msvc, target_os, test_clang_cl_command, test_nasm_command,
-    use_prebuilt_nasm, yocto_sdk_ld_library_path, OutputLibType,
+    export_crate_overrides, is_crt_static, is_fips_build, is_fips_crate, is_no_asm,
+    is_no_pregenerated_src, is_small, optional_env, optional_env_optional_crate_target, sanitizer,
+    set_env, set_env_for_target, should_build_jitter_entropy, target, target_arch, target_env,
+    target_is_msvc, target_os, test_clang_cl_command, test_nasm_command, use_prebuilt_nasm,
+    yocto_sdk_ld_library_path, OutputLibType,
 };
 use std::collections::HashMap;
 use std::env;
@@ -29,10 +31,40 @@ use crate::is_lto_flag;
 /// See also: aws-lc `CMakeLists.txt` which disables assembly when LTO is active.
 fn strip_lto_flags(cflags: &str) -> String {
     cflags
-        .split_whitespace()
+        .split_ascii_whitespace()
         .filter(|flag| !is_lto_flag(flag))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// cc accumulates all CFLAGS variants, and newer releases also take CPPFLAGS.
+/// Filter each input in place so none can reintroduce LTO.
+fn strip_fips_lto_flags() {
+    for name in cc_env_flags_names() {
+        if let Ok(flags) = env::var(&name) {
+            let stripped = strip_lto_flags(&flags);
+            if stripped != flags {
+                set_env(&name, stripped);
+            }
+        }
+    }
+}
+
+fn cflag_optimization_flags() -> Vec<String> {
+    let mut optimizations = Vec::new();
+    for cflags in crate::cc_env_names("CFLAGS")
+        .iter()
+        .rev()
+        .filter_map(|name| env::var(name).ok())
+    {
+        optimizations.extend(
+            cflags
+                .split_ascii_whitespace()
+                .filter(|arg| is_optimization_flag(arg))
+                .map(str::to_owned),
+        );
+    }
+    optimizations
 }
 
 const fn cmake_bool(value: bool) -> &'static str {
@@ -161,7 +193,6 @@ impl CmakeBuilder {
             self.build_prefix.clone(),
             self.output_lib_type,
         );
-        export_crate_compilers();
         let cc_build = cc::Build::new();
         let (is_cl_like, build_options) =
             cc_builder.collect_universal_build_options(&cc_build, true);
@@ -285,22 +316,9 @@ impl CmakeBuilder {
 
         Self::configure_sanitizer(&mut cmake_cfg);
 
-        if let Some(cflags) = get_crate_cflags() {
-            let cflags = if is_fips_build() {
-                strip_lto_flags(&cflags)
-            } else {
-                cflags
-            };
-            // Set both the target-specific and base CFLAGS. cmake-rs reads
-            // the base CFLAGS env var directly, so we must override it too.
-            set_env_for_target("CFLAGS", &cflags);
-            set_env("CFLAGS", &cflags);
+        if is_fips_build() {
+            strip_fips_lto_flags();
         }
-
-        // cmake-rs has logic that strips Optimization/Debug options that are passed via CFLAGS:
-        // https://github.com/rust-lang/cmake-rs/issues/240
-        // This breaks build configurations that generate warnings when optimizations
-        // are disabled.
         Self::preserve_cflag_optimization_flags(&mut cmake_cfg);
 
         if target_os() == "windows" {
@@ -336,7 +354,7 @@ impl CmakeBuilder {
 
             return cmake_cfg;
         }
-        // We only consider compiler CFLAGS when no cmake toolchain is set
+        // A toolchain file skips these Rust-side probes and their derived flags.
         self.apply_universal_build_options(&mut cmake_cfg);
 
         // See issue: https://github.com/aws/aws-lc-rs/issues/453
@@ -386,14 +404,13 @@ impl CmakeBuilder {
     }
 
     fn preserve_cflag_optimization_flags(cmake_cfg: &mut cmake::Config) {
-        if let Some(cflags) = get_crate_cflags() {
-            let split = cflags.split_whitespace();
-            for arg in split {
-                if arg.starts_with("-O") || arg.starts_with("/O") {
-                    emit_warning(format!("Preserving optimization flag: {arg}"));
-                    cmake_cfg.cflag(arg);
-                }
-            }
+        // cmake-rs seeds CMAKE_C_FLAGS with cc's compiler arguments, but drops
+        // -O*, /O* and bare -g from those arguments (cmake-rs#240). Restore only
+        // optimization flags, in cc's order. CMake still adds its profile flags
+        // after CMAKE_C_FLAGS; cmake-rs lets CMake choose the debug flags.
+        for arg in cflag_optimization_flags() {
+            emit_warning(format!("Preserving optimization flag: {arg}"));
+            cmake_cfg.cflag(arg);
         }
     }
 
@@ -614,8 +631,10 @@ impl CmakeBuilder {
         };
 
         if let Some(san) = active_sanitizer {
-            set_env_for_target("CC", "clang");
-            set_env_for_target("CXX", "clang++");
+            // Default to clang through the generic variables: as in cc-rs, any
+            // target-specific or build-kind compiler selection takes precedence.
+            set_env("CC", "clang");
+            set_env("CXX", "clang++");
 
             match san {
                 "asan" => {
@@ -714,6 +733,8 @@ impl CmakeBuilder {
     }
 
     fn build_library(&self) -> PathBuf {
+        // Before any compiler probe, so that they all see the crate's overrides.
+        export_crate_overrides();
         self.prepare_cmake_build()
             .configure_arg("--no-warn-unused-cli")
             .build()
@@ -806,9 +827,11 @@ mod tests {
     #[cfg(any(unix, windows))]
     use super::{capture_printenv, Command};
     use super::{
-        cmake_bool, cmake_nasm_small_flags, msvc_tools_component, parse_printenv_output,
-        strip_lto_flags,
+        cflag_optimization_flags, cmake_bool, cmake_nasm_small_flags, msvc_tools_component,
+        parse_printenv_output, strip_fips_lto_flags, strip_lto_flags,
     };
+    use crate::{EnvGuard, ENV_MUTEX};
+    use std::env;
 
     #[test]
     fn test_cmake_bool() {
@@ -907,6 +930,47 @@ mod tests {
         assert!(error.contains("exit status: 7"), "{error}");
         assert!(error.contains("no usable toolset"), "{error}");
         assert!(!error.contains("ENV_VAR"), "{error}");
+    }
+
+    #[test]
+    fn test_cmake_cflag_optimizations_follow_cc_order() {
+        let _lock = ENV_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _target = EnvGuard::new("TARGET", "thumbv8m.main-none-eabi");
+        let variants = [
+            ("CFLAGS", "-DTEST -O1 -g"),
+            ("HOST_CFLAGS", "-O2"),
+            ("TARGET_CFLAGS", "-O3"),
+            ("CFLAGS_thumbv8m.main-none-eabi", "-Oz"),
+            ("CFLAGS_thumbv8m_main_none_eabi", "-Os"),
+        ];
+        let _variants = variants.map(|(name, value)| EnvGuard::new(name, value));
+        {
+            let _host = EnvGuard::new("HOST", "thumbv8m.main-none-eabi");
+            assert_eq!(cflag_optimization_flags(), ["-O1", "-O2", "-Os", "-Oz"]);
+        }
+        {
+            let _host = EnvGuard::new("HOST", "x86_64-unknown-linux-gnu");
+            assert_eq!(cflag_optimization_flags(), ["-O1", "-O3", "-Os", "-Oz"]);
+        }
+    }
+
+    #[test]
+    fn test_fips_lto_flags_stripped_from_all_flag_variants() {
+        let _lock = ENV_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _target = EnvGuard::new("TARGET", "thumbv8m.main-none-eabi");
+        let names = super::cc_env_flags_names();
+        let _variants: Vec<_> = names
+            .iter()
+            .map(|name| EnvGuard::new(name, "-DTEST -flto=auto -ffat-lto-objects"))
+            .collect();
+        strip_fips_lto_flags();
+        for name in &names {
+            assert_eq!(env::var(name).unwrap(), "-DTEST", "{name}");
+        }
     }
 
     #[test]

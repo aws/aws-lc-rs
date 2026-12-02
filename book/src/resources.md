@@ -91,20 +91,20 @@ The target-specific variant takes precedence when both are set.
 
 ### Compiler Configuration
 
-* **`AWS_LC_SYS_CC`** / **`AWS_LC_SYS_TARGET_CC`**
+* **`AWS_LC_SYS_CC`**, **`AWS_LC_SYS_CXX`**, **`AWS_LC_SYS_CFLAGS`**
 
-  Specifies the C compiler to use. Falls back to the standard `CC` / `TARGET_CC` environment
-  variables if not set.
+  These override the standard C compiler, C++ compiler, and user-supplied C flags,
+  respectively. Each also has a build-kind variant (e.g., `AWS_LC_SYS_HOST_CC` for
+  native builds or `AWS_LC_SYS_TARGET_CC` for cross builds), and all of them support
+  a target-specific suffix as described above. The first one set is used, in this
+  order: `AWS_LC_SYS_HOST_CC_<target>`, `AWS_LC_SYS_CC_<target>`, `AWS_LC_SYS_HOST_CC`,
+  then `AWS_LC_SYS_CC`. An explicit C flags override replaces all standard `CFLAGS`
+  inputs, not `CPPFLAGS`.
 
-* **`AWS_LC_SYS_CXX`** / **`AWS_LC_SYS_TARGET_CXX`**
-
-  Specifies the C++ compiler to use. Falls back to the standard `CXX` / `TARGET_CXX`
-  environment variables if not set.
-
-* **`AWS_LC_SYS_CFLAGS`** / **`AWS_LC_SYS_TARGET_CFLAGS`**
-
-  Additional flags to pass to the C compiler during the AWS-LC build. Falls back to
-  `CFLAGS` / `TARGET_CFLAGS` if not set.
+  Without a crate override, `cc-rs` selects the first compiler set in this order:
+  `CC_<literal-target>`, `CC_<target_with_underscores>`, `HOST_CC` (native) or
+  `TARGET_CC` (cross), then `CC`. The same order applies to `CXX`. For `CFLAGS`,
+  all set values are used, in the reverse order: the least specific flags come first.
 
 * **`AWS_LC_SYS_C_STD`**
 

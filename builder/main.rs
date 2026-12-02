@@ -1184,48 +1184,78 @@ fn probe_apple_core_services() -> bool {
     available
 }
 
-// Per the cc-rs convention, `TARGET_*` vars apply only when cross-compiling and
-// `HOST_*` vars only to native builds. This keeps cross-target flags out of the
-// host build when this crate is compiled for both in one cargo invocation
-// (e.g., as a transitive build-dependency).
-// See: https://github.com/aws/aws-lc-rs/issues/1169
-fn get_crate_cc() -> Option<String> {
-    let host_or_target = if is_cross_compiling() {
-        optional_env_optional_crate_target("TARGET_CC")
+fn build_kind() -> &'static str {
+    if is_cross_compiling() {
+        "TARGET"
     } else {
-        optional_env_optional_crate_target("HOST_CC")
-    };
-    host_or_target.or(optional_env_optional_crate_target("CC"))
-}
-
-fn get_crate_cxx() -> Option<String> {
-    let host_or_target = if is_cross_compiling() {
-        optional_env_optional_crate_target("TARGET_CXX")
-    } else {
-        optional_env_optional_crate_target("HOST_CXX")
-    };
-    host_or_target.or(optional_env_optional_crate_target("CXX"))
-}
-
-/// Exports the crate's compiler selection (e.g. `AWS_LC_SYS_CC`) as the
-/// target-specific `CC`/`CXX` that cc reads. Each `cc::Build` caches its env
-/// reads, so this must run before a builder's first compiler lookup.
-fn export_crate_compilers() {
-    if let Some(cc) = get_crate_cc() {
-        set_env_for_target("CC", &cc);
-    }
-    if let Some(cxx) = get_crate_cxx() {
-        set_env_for_target("CXX", &cxx);
+        "HOST"
     }
 }
 
-fn get_crate_cflags() -> Option<String> {
-    let host_or_target = if is_cross_compiling() {
-        optional_env_optional_crate_target("TARGET_CFLAGS")
-    } else {
-        optional_env_optional_crate_target("HOST_CFLAGS")
-    };
-    host_or_target.or(optional_env_optional_crate_target("CFLAGS"))
+/// The crate-prefixed (e.g. `AWS_LC_SYS_CC`) override of a standard variable.
+/// As in cc-rs, a target-specific variable beats a build-kind one, which beats
+/// the plain one.
+fn crate_tool_override(name: &str) -> Option<String> {
+    let kind_name = crate_env_var_name(&format!("{}_{name}", build_kind()));
+    let plain_name = crate_env_var_name(name);
+    [
+        env_name_for_target(&kind_name),
+        env_name_for_target(&plain_name),
+        kind_name,
+        plain_name,
+    ]
+    .into_iter()
+    .find_map(optional_env)
+}
+
+/// Names cc-rs checks for `name`, from most specific to least specific, with a
+/// `<kind>_<name>` form for each of `kinds`. Free of duplicates, so that each
+/// name can be guarded independently.
+fn cc_env_names_for_kinds(name: &str, kinds: &[&str]) -> Vec<String> {
+    let target = target();
+    let mut names = vec![format!("{name}_{target}")];
+    let normalized = format!("{name}_{}", target.replace(['-', '.'], "_"));
+    if !names.contains(&normalized) {
+        names.push(normalized);
+    }
+    names.extend(kinds.iter().map(|kind| format!("{kind}_{name}")));
+    names.push(name.to_owned());
+    names
+}
+
+/// Names cc-rs checks for `name` in this build, from most specific to least specific.
+fn cc_env_names(name: &str) -> Vec<String> {
+    cc_env_names_for_kinds(name, &[build_kind()])
+}
+
+/// Promotes explicit crate overrides (e.g. `AWS_LC_SYS_CC`) into the variables
+/// cc-rs reads; cc-rs's own variables are otherwise left to its precedence.
+/// An override goes in the most specific name, the literal triple, so that it
+/// wins even over a user-set one. Must run before the first compiler lookup.
+fn export_crate_overrides() {
+    // cmake-rs disables cc's Cargo metadata, so track cc's inputs here.
+    for name in ["CC", "CXX", "CFLAGS", "CPPFLAGS"] {
+        for key in cc_env_names(name) {
+            println!("cargo:rerun-if-env-changed={key}");
+        }
+    }
+    for name in ["CC", "CXX", "CFLAGS"] {
+        let Some(value) = crate_tool_override(name) else {
+            continue;
+        };
+        let names = cc_env_names(name);
+        if name == "CFLAGS" {
+            // cc accumulates the flags of every name, so an override replaces
+            // the CFLAGS family (not CPPFLAGS) only if the others are cleared.
+            for key in &names[1..] {
+                #[allow(unused_unsafe)]
+                unsafe {
+                    env::remove_var(key);
+                }
+            }
+        }
+        set_env(&names[0], value);
+    }
 }
 
 fn use_prebuilt_nasm() -> bool {
@@ -1898,6 +1928,62 @@ const COPYRIGHT: &str = r"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_crate_tool_override_uses_only_active_build_kind() {
+        let _lock = ENV_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _target = EnvGuard::new("TARGET", "aarch64-unknown-linux-gnu");
+        let _pkg = EnvGuard::new("CARGO_PKG_NAME", "aws-lc-fips-sys");
+        let _base = EnvGuard::new("AWS_LC_FIPS_SYS_CXX", "base");
+        let _native = EnvGuard::new("AWS_LC_FIPS_SYS_HOST_CXX", "native");
+        let _cross = EnvGuard::new("AWS_LC_FIPS_SYS_TARGET_CXX", "cross");
+        let _specific = EnvGuard::new(
+            "AWS_LC_FIPS_SYS_TARGET_CXX_aarch64_unknown_linux_gnu",
+            "specific",
+        );
+        let _native_specific =
+            EnvGuard::remove("AWS_LC_FIPS_SYS_HOST_CXX_aarch64_unknown_linux_gnu");
+        let _plain_specific = EnvGuard::remove("AWS_LC_FIPS_SYS_CXX_aarch64_unknown_linux_gnu");
+        for (host, expected) in [
+            ("aarch64-unknown-linux-gnu", "native"),
+            ("x86_64-unknown-linux-gnu", "specific"),
+        ] {
+            let _host = EnvGuard::new("HOST", host);
+            assert_eq!(crate_tool_override("CXX").as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn test_crate_tool_override_prefers_target_specific() {
+        let _lock = ENV_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _target = EnvGuard::new("TARGET", "aarch64-unknown-linux-gnu");
+        let _host = EnvGuard::new("HOST", "aarch64-unknown-linux-gnu");
+        let _pkg = EnvGuard::new("CARGO_PKG_NAME", "aws-lc-sys");
+        let _plain = EnvGuard::new("AWS_LC_SYS_CC", "plain");
+        let _kind = EnvGuard::new("AWS_LC_SYS_HOST_CC", "kind");
+        let _target_specific =
+            EnvGuard::new("AWS_LC_SYS_CC_aarch64_unknown_linux_gnu", "target-specific");
+        let _kind_target_specific =
+            EnvGuard::remove("AWS_LC_SYS_HOST_CC_aarch64_unknown_linux_gnu");
+        assert_eq!(
+            crate_tool_override("CC").as_deref(),
+            Some("target-specific"),
+            "a target-specific override must beat the build-kind one"
+        );
+
+        let _kind_target_specific = EnvGuard::new(
+            "AWS_LC_SYS_HOST_CC_aarch64_unknown_linux_gnu",
+            "kind-target-specific",
+        );
+        assert_eq!(
+            crate_tool_override("CC").as_deref(),
+            Some("kind-target-specific")
+        );
+    }
 
     // -------------------------------------------------------------------------
     // parse_to_bool tests

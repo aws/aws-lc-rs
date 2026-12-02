@@ -842,6 +842,10 @@ jobs:
           # Read by cc >= 1.12.0, which places it last when no CFLAGS form is set (#1328).
           - env_name: CPPFLAGS
             env_value: '-O2'
+          # A target-specific compiler must take precedence over HOST_CC, as in cc-rs (#1338).
+          - env_name: HOST_CC
+            env_value: /bin/false
+            extra_env: CC_x86_64_unknown_linux_gnu=cc
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -856,10 +860,10 @@ jobs:
           go-version: '>=1.18'
       - name: Run tests
         run: |
-          env "${{ matrix.env_name }}=${{ matrix.env_value }}" cargo test -p aws-lc-rs --all-targets
+          env "${{ matrix.env_name }}=${{ matrix.env_value }}" ${{ matrix.extra_env }} cargo test -p aws-lc-rs --all-targets
       - name: Run tests w/ FIPS
         run: |
-          env "${{ matrix.env_name }}=${{ matrix.env_value }}" cargo test -p aws-lc-rs --all-targets --features fips
+          env "${{ matrix.env_name }}=${{ matrix.env_value }}" ${{ matrix.extra_env }} cargo test -p aws-lc-rs --all-targets --features fips
 
   builder-tests:
     if: github.repository_owner == 'aws'
