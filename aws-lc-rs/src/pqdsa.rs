@@ -95,21 +95,13 @@ pub(crate) fn parse_pqdsa_public_key(
         .and_then(|key| validate_pqdsa_evp_key(&key, id).map(|()| key))
 }
 
-/// Returns an `EVP_PKEY_CTX` consumer that installs `context` as the signature
-/// context string for the operation.
+/// Returns an `EVP_PKEY_CTX` consumer that sets `context` as the signature context string.
 ///
-/// An empty `context` is a no-op, which leaves the operation equivalent to one
-/// with no context configured.
-///
-/// Callers are expected to have already bounded `context` to
-/// `crate::signature::MAX_SIGNATURE_CONTEXT_LEN`; AWS-LC also enforces this,
-/// so an over-long context fails here rather than being truncated.
+/// An empty `context` is a no-op, which is equivalent to configuring no context. AWS-LC
+/// rejects a `context` longer than `crate::signature::MAX_SIGNATURE_CONTEXT_LEN`.
 //
-// AWS-LC has renamed this entry point to
-// |EVP_PKEY_CTX_set1_signature_context_string|, retaining
-// |EVP_PKEY_CTX_set_signature_context| as a compatibility alias. The new name is
-// not yet present in aws-lc-fips-sys, so the legacy name is used here to keep
-// both backends building. Switch once aws-lc-fips-sys exposes the new name.
+// AWS-LC renamed this function to |EVP_PKEY_CTX_set1_signature_context_string| and kept the
+// old name as an alias. Use the old name until aws-lc-fips-sys has the new one.
 pub(crate) fn signature_context_consumer(
     context: &[u8],
 ) -> impl Fn(*mut EVP_PKEY_CTX) -> Result<(), ()> + '_ {

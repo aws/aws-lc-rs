@@ -7,8 +7,9 @@ use aws_lc_rs::signature::MAX_SIGNATURE_CONTEXT_LEN;
 #[cfg(feature = "unstable")]
 use aws_lc_rs::signature::{Ed25519KeyPair, PqdsaVerifier, ED25519};
 use aws_lc_rs::signature::{
-    KeyPair, ParsedPublicKey, PqdsaKeyPair, UnparsedPublicKey, VerificationAlgorithm, ML_DSA_44,
-    ML_DSA_44_SIGNING, ML_DSA_65, ML_DSA_65_SIGNING, ML_DSA_87, ML_DSA_87_SIGNING,
+    KeyPair, ParsedPublicKey, PqdsaKeyPair, PqdsaVerificationAlgorithm, UnparsedPublicKey,
+    VerificationAlgorithm, ML_DSA_44, ML_DSA_44_SIGNING, ML_DSA_65, ML_DSA_65_SIGNING, ML_DSA_87,
+    ML_DSA_87_SIGNING,
 };
 use aws_lc_rs::{test, test_file};
 
@@ -97,12 +98,10 @@ macro_rules! mldsa_sigver_test {
     };
 }
 
-// Known-answer verification against signatures produced with a non-empty context string by an
-// independent implementation. This is what distinguishes conformance from self-consistency: a
-// round trip through our own signer would still pass if the M' construction were wrong.
-//
-// Context strings are unsupported by the AWS-LC FIPS module that `aws-lc-fips-sys` currently
-// binds, so these vectors cannot be verified under `fips`.
+// Known-answer verification of signatures made with a non-empty context by an independent
+// implementation. A round trip through our own signer would still pass if the context were
+// encoded incorrectly. Not run under `fips`; behavior there depends on the selected module and
+// is covered separately.
 #[cfg(all(not(feature = "fips"), feature = "unstable"))]
 macro_rules! mldsa_sigver_context_test {
     ($file:literal, $verification:expr) => {
@@ -130,8 +129,7 @@ macro_rules! mldsa_sigver_context_test {
                 expected_result
             );
 
-            // The context is load-bearing: the same signature must not verify without it, nor
-            // against a different one.
+            // The signature must not verify without the context, nor with a different one.
             assert!(
                 verifier
                     .verify(message.as_ref(), signature.as_ref())
@@ -192,6 +190,34 @@ fn mldsa_traits() {
     test::compile_time_assert_send::<PqdsaKeyPair>();
     test::compile_time_assert_sync::<PqdsaKeyPair>();
     test::compile_time_assert_clone::<PqdsaKeyPair>();
+}
+
+// A signing algorithm yields the verification algorithm for its parameter set, in `const`
+// contexts too, so a verifier can be selected from a key pair alone.
+#[test]
+fn mldsa_signing_algorithm_verification_algorithm() {
+    const VERIFYING: &PqdsaVerificationAlgorithm = ML_DSA_65_SIGNING.verification_algorithm();
+    assert_eq!(*VERIFYING, ML_DSA_65);
+
+    for (signing_alg, verify_alg) in [
+        (&ML_DSA_44_SIGNING, &ML_DSA_44),
+        (&ML_DSA_65_SIGNING, &ML_DSA_65),
+        (&ML_DSA_87_SIGNING, &ML_DSA_87),
+    ] {
+        assert_eq!(signing_alg.verification_algorithm(), verify_alg);
+
+        let kp = PqdsaKeyPair::generate(signing_alg).unwrap();
+        let msg = b"verification algorithm from signing algorithm";
+        let mut sig = vec![0u8; signing_alg.signature_len()];
+        kp.sign(msg, &mut sig).unwrap();
+
+        UnparsedPublicKey::new(
+            kp.algorithm().verification_algorithm(),
+            kp.public_key().as_ref(),
+        )
+        .verify(msg, &sig)
+        .expect("the paired verification algorithm should verify");
+    }
 }
 
 #[test]
@@ -458,9 +484,8 @@ fn test_mldsa_seed_functional_equivalence() {
     }
 }
 
-// Context strings are not supported by the AWS-LC FIPS module that `aws-lc-fips-sys` currently
-// binds, so the round trip is only exercised in non-FIPS builds.
-// `test_mldsa_context_string_unsupported_under_fips` pins the FIPS behavior instead.
+// The bundled FIPS module does not support non-empty contexts; see
+// `test_mldsa_context_string_under_fips`.
 #[cfg(all(not(feature = "fips"), feature = "unstable"))]
 #[test]
 fn test_mldsa_context_string() {
@@ -489,14 +514,12 @@ fn test_mldsa_context_string() {
             .verify_with_context(msg, ctx, &sig)
             .expect("a verifier built from the key pair should verify");
 
-        // A different context fails.
         assert!(
             verifier.verify_with_context(msg, b"wrong", &sig).is_err(),
             "wrong context should fail"
         );
 
-        // A context-signed signature does not verify without the context, through either the
-        // family-specific verifier or the generic paths.
+        // Without the context, the signature fails through the verifier and the generic paths.
         assert!(
             verifier.verify(msg, &sig).is_err(),
             "no context should fail for a context-signed signature"
@@ -527,8 +550,7 @@ fn test_mldsa_context_string() {
             .verify_with_context(msg, b"", &sig_plain)
             .expect("sign() output should verify with an empty context");
 
-        // A maximum-length context is accepted; one byte more is rejected in Rust, before any
-        // cryptographic operation is attempted.
+        // A maximum-length context is accepted; one byte more is rejected.
         let max_ctx = [0x42u8; MAX_SIGNATURE_CONTEXT_LEN];
         kp.sign_with_context(msg, &max_ctx, &mut sig)
             .expect("maximum-length context should be accepted");
@@ -548,45 +570,70 @@ fn test_mldsa_context_string() {
     }
 }
 
-// Pins the documented FIPS behavior: the API is present but a non-empty context is rejected at
-// operation time. Remove once `aws-lc-fips-sys` tracks a FIPS module supporting ML-DSA context
-// strings.
+// Non-empty context support depends on the selected FIPS module. The bundled FIPS 4 module
+// rejects non-empty contexts; FIPS 5 and later support them. If the module version is unknown,
+// exercise whichever behavior the module provides.
 #[cfg(all(feature = "fips", feature = "unstable"))]
 #[test]
-fn test_mldsa_context_string_unsupported_under_fips() {
+fn test_mldsa_context_string_under_fips() {
     let signing_alg = &ML_DSA_44_SIGNING;
     let kp = PqdsaKeyPair::generate(signing_alg).unwrap();
     let msg = b"context string test message";
     let ctx = b"my-application-context";
-    let mut sig = vec![0u8; signing_alg.signature_len()];
-
-    assert!(
-        kp.sign_with_context(msg, ctx, &mut sig).is_err(),
-        "a non-empty context should fail to sign under fips"
-    );
 
     // An empty context remains equivalent to plain signing and verification.
+    let mut empty_sig = vec![0u8; signing_alg.signature_len()];
     let sig_len = kp
-        .sign_with_context(msg, b"", &mut sig)
+        .sign_with_context(msg, b"", &mut empty_sig)
         .expect("an empty context should sign under fips");
     assert_eq!(sig_len, signing_alg.signature_len());
 
     let ppk = ParsedPublicKey::new(&ML_DSA_44, kp.public_key().as_ref()).unwrap();
     let verifier = PqdsaVerifier::new(&ppk).unwrap();
     verifier
-        .verify(msg, &sig)
+        .verify(msg, &empty_sig)
         .expect("an empty context should verify under fips");
     verifier
-        .verify_with_context(msg, b"", &sig)
+        .verify_with_context(msg, b"", &empty_sig)
         .expect("an explicitly empty context should verify under fips");
-    assert!(
-        verifier.verify_with_context(msg, ctx, &sig).is_err(),
-        "a non-empty context should fail to verify under fips"
-    );
+
+    let mut context_sig = vec![0u8; signing_alg.signature_len()];
+    let context_result = kp.sign_with_context(msg, ctx, &mut context_sig);
+    let supports_context = context_result.is_ok();
+    match aws_lc_rs::fips_version() {
+        Some(4) => assert!(
+            !supports_context,
+            "the FIPS 4 module should reject non-empty contexts"
+        ),
+        Some(version) if version >= 5 => assert!(
+            supports_context,
+            "FIPS {version} should support non-empty contexts"
+        ),
+        _ => {}
+    }
+
+    if supports_context {
+        let sig_len = context_result.expect("a supported context should sign under fips");
+        assert_eq!(sig_len, signing_alg.signature_len());
+        verifier
+            .verify_with_context(msg, ctx, &context_sig)
+            .expect("a supported context should verify under fips");
+        assert!(
+            verifier
+                .verify_with_context(msg, b"wrong", &context_sig)
+                .is_err(),
+            "a different context should fail under fips"
+        );
+    } else {
+        context_result.expect_err("an unsupported context should fail to sign under fips");
+        assert!(
+            verifier.verify_with_context(msg, ctx, &empty_sig).is_err(),
+            "an unsupported context should fail to verify under fips"
+        );
+    }
 }
 
-// The capability is checked once, when the verifier is built, so no method on `PqdsaVerifier`
-// can be reached for an algorithm that has no context string.
+// A verifier cannot be built for a key outside the post-quantum signature family.
 #[cfg(feature = "unstable")]
 #[test]
 fn test_pqdsa_verifier_rejects_non_pqdsa_key() {
@@ -604,7 +651,7 @@ fn test_pqdsa_verifier_rejects_non_pqdsa_key() {
         .expect("Ed25519 verification should still work");
 }
 
-// The verifier holds its own reference to the parsed key, as documented.
+// The verifier holds its own reference to the parsed key.
 #[cfg(feature = "unstable")]
 #[test]
 fn test_pqdsa_verifier_outlives_parsed_public_key() {

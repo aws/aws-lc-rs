@@ -413,10 +413,8 @@ pub trait KeyPair: Debug + Send + Sized + Sync {
 
 /// The maximum length, in bytes, of a signature context string.
 ///
-/// A context string provides domain separation for a signature. Not every algorithm defines
-/// one; those that do share this bound: ML-DSA (FIPS 204 section 5.2), SLH-DSA (FIPS 205), and
-/// Ed25519ph (RFC 8032). See [`PqdsaKeyPair::sign_with_context`] and
-/// [`PqdsaVerifier::verify_with_context`].
+/// ML-DSA (FIPS 204), SLH-DSA (FIPS 205) and Ed25519ph (RFC 8032) share this limit. See
+/// [`PqdsaKeyPair::sign_with_context`] and [`PqdsaVerifier::verify_with_context`].
 #[cfg(feature = "unstable")]
 pub const MAX_SIGNATURE_CONTEXT_LEN: usize = 255;
 
