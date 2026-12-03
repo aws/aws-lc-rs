@@ -54,6 +54,13 @@ impl PqdsaSigningAlgorithm {
     pub fn seed_len(&self) -> usize {
         self.0.id.seed_size_bytes()
     }
+
+    /// The verification algorithm for the same parameter set.
+    #[must_use]
+    #[inline]
+    pub const fn verification_algorithm(&self) -> &'static PqdsaVerificationAlgorithm {
+        self.0
+    }
 }
 
 /// A PQDSA public key.
@@ -158,26 +165,45 @@ impl VerificationAlgorithm for PqdsaVerificationAlgorithm {
     }
 }
 
-/// A parsed post-quantum public key, for verification operations that are specific to the
-/// post-quantum signature family.
+/// A post-quantum public key, for verification operations that are specific to the
+/// post-quantum signature family -- currently, verification with a context string.
 ///
-/// [`ParsedPublicKey`] is algorithm-erased, so it only exposes operations every signature
-/// algorithm supports. Construct a `PqdsaVerifier` from one, or from a
-/// [`PqdsaKeyPair`](crate::signature::PqdsaKeyPair), to reach the operations that only
-/// post-quantum algorithms have -- currently verification with a domain-separation context
-/// string. [`Self::new`] fails for a non-post-quantum key, so the check that the key belongs
-/// to this family happens once, at construction, rather than on every operation. An operation
-/// can still be unavailable in a particular build: see [`Self::verify_with_context`] regarding
-/// the `fips` feature.
+/// Build one from a [`ParsedPublicKey`] with [`Self::new`], which fails for a key outside this
+/// family, or from a [`PqdsaKeyPair`](crate::signature::PqdsaKeyPair) with `From`. Either way
+/// it shares the already-parsed key: it does not re-parse the key for each verification, and
+/// it stays usable after the value it was built from is dropped.
 ///
-/// This holds its own counted reference to the key, so it stays usable after the
-/// [`ParsedPublicKey`] or key pair it was built from is dropped, and it does not re-parse the
-/// key on each verification.
+/// ```
+/// # #[cfg(not(feature = "fips"))]
+/// # fn main() -> Result<(), aws_lc_rs::error::Unspecified> {
+/// use aws_lc_rs::signature::{
+///     KeyPair, ParsedPublicKey, PqdsaKeyPair, PqdsaVerifier, ML_DSA_65, ML_DSA_65_SIGNING,
+/// };
 ///
-/// Every post-quantum signature algorithm currently supported takes a context string, which is
-/// why it lives here. Variants specific to one algorithm -- such as ML-DSA's "external mu",
-/// whose message representative must be a function of public inputs alone -- belong on
-/// ML-DSA-specific types instead.
+/// const CONTEXT: &[u8] = b"example protocol v1";
+///
+/// // The signer.
+/// let key_pair = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING)?;
+/// let mut signature = vec![0; ML_DSA_65_SIGNING.signature_len()];
+/// let signature_len = key_pair.sign_with_context(b"message", CONTEXT, &mut signature)?;
+/// signature.truncate(signature_len);
+///
+/// // The verifier, which holds only the public key.
+/// let public_key = ParsedPublicKey::new(&ML_DSA_65, key_pair.public_key().as_ref())?;
+/// let verifier = PqdsaVerifier::new(&public_key)?;
+/// verifier.verify_with_context(b"message", CONTEXT, &signature)?;
+///
+/// // The context is bound into the signature.
+/// assert!(verifier
+///     .verify_with_context(b"message", b"another context", &signature)
+///     .is_err());
+/// assert!(public_key.verify_sig(b"message", &signature).is_err());
+/// # Ok(())
+/// # }
+/// # // The bundled FIPS module does not support non-empty contexts.
+/// # #[cfg(feature = "fips")]
+/// # fn main() {}
+/// ```
 #[cfg(feature = "unstable")]
 #[derive(Clone)]
 pub struct PqdsaVerifier {
@@ -185,9 +211,8 @@ pub struct PqdsaVerifier {
     algorithm: &'static PqdsaVerificationAlgorithm,
 }
 
-// Holds a counted reference to the same `EVP_PKEY` as the originating `ParsedPublicKey`, and
-// only ever uses it through non-mutating operations, which AWS-LC documents as safe to call
-// concurrently from multiple threads. See the note on `ParsedPublicKey` in `crate::signature`.
+// The `EVP_PKEY` is only used through non-mutating operations, which AWS-LC documents as safe
+// to call concurrently. See the note on `ParsedPublicKey` in `crate::signature`.
 #[cfg(feature = "unstable")]
 unsafe impl Send for PqdsaVerifier {}
 #[cfg(feature = "unstable")]
@@ -240,15 +265,16 @@ impl PqdsaVerifier {
     /// it is the `ctx` input to `ML-DSA.Verify` (FIPS 204 section 5.3). An empty context is
     /// equivalent to calling [`Self::verify`].
     ///
-    /// Context strings are not supported by the AWS-LC FIPS module that `aws-lc-fips-sys`
-    /// currently binds, so under the `fips` feature a non-empty context always fails.
+    /// With the `fips` feature, support depends on the selected AWS-LC FIPS module. The module
+    /// bundled with `aws-lc-fips-sys` rejects non-empty contexts; a system-provided module may
+    /// support them.
     ///
     /// # Errors
     /// `error::Unspecified` if `context` is longer than [`MAX_SIGNATURE_CONTEXT_LEN`], or if
     /// the signature is invalid.
     //
     // # FIPS
-    // Not approved with a non-empty context string.
+    // Non-empty contexts are not approved by the bundled FIPS module, which rejects them.
     pub fn verify_with_context(
         &self,
         msg: &[u8],
@@ -261,9 +287,7 @@ impl PqdsaVerifier {
         self.verify_context(msg, context, signature)
     }
 
-    /// Shared implementation. `context` must already have been bounded to
-    /// `MAX_SIGNATURE_CONTEXT_LEN`; an empty `context` leaves the operation equivalent to one
-    /// with no context configured.
+    /// Shared implementation of [`Self::verify`] and [`Self::verify_with_context`].
     fn verify_context(
         &self,
         msg: &[u8],
@@ -290,9 +314,6 @@ impl TryFrom<&ParsedPublicKey> for PqdsaVerifier {
     type Error = KeyRejected;
 
     /// See [`PqdsaVerifier::new`].
-    ///
-    /// # Errors
-    /// Returns `KeyRejected` if `public_key` is not a post-quantum signature public key.
     fn try_from(public_key: &ParsedPublicKey) -> Result<Self, Self::Error> {
         Self::new(public_key)
     }
