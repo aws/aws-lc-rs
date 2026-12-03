@@ -19,7 +19,11 @@ use crate::digest::Digest;
 use crate::error::{KeyRejected, Unspecified};
 use crate::fips::indicator_check;
 use crate::pkcs8::Version;
+#[cfg(feature = "unstable")]
+use crate::pqdsa::validate_pqdsa_evp_key;
 use crate::ptr::{ConstPointer, LcPtr};
+#[cfg(feature = "unstable")]
+use crate::signature::ml_dsa::ExternalMu;
 use crate::{cbs, digest};
 use core::ffi::c_int;
 use std::ptr::{null, null_mut};
@@ -32,6 +36,8 @@ use zeroize::Zeroizing;
 #[derive(Clone, Copy)]
 pub(crate) enum PreHashedInput<'a> {
     Digest(&'a Digest),
+    #[cfg(feature = "unstable")]
+    ExternalMu(&'a ExternalMu),
 }
 
 impl<'a> PreHashedInput<'a> {
@@ -39,7 +45,18 @@ impl<'a> PreHashedInput<'a> {
         let is_pqdsa = key.as_const().id() == EVP_PKEY_PQDSA;
         match self {
             Self::Digest(digest) if !is_pqdsa => Ok(digest.as_ref()),
+            #[cfg(feature = "unstable")]
+            Self::ExternalMu(mu) if is_pqdsa => {
+                // Both pins report the public-key length, which distinguishes the
+                // supported ML-DSA parameter sets without EVP_PKEY_pqdsa_get_type.
+                validate_pqdsa_evp_key(key, mu.algorithm().id)?;
+                mu.check_key_binding(key)?;
+                // `ExternalMu` stores exactly `MU_LEN` bytes; see its `mu` field.
+                Ok(mu.as_ref())
+            }
             Self::Digest(_) => Err(Unspecified),
+            #[cfg(feature = "unstable")]
+            Self::ExternalMu(_) => Err(Unspecified),
         }
     }
 }
@@ -47,6 +64,13 @@ impl<'a> PreHashedInput<'a> {
 impl<'a> From<&'a Digest> for PreHashedInput<'a> {
     fn from(digest: &'a Digest) -> Self {
         Self::Digest(digest)
+    }
+}
+
+#[cfg(feature = "unstable")]
+impl<'a> From<&'a ExternalMu> for PreHashedInput<'a> {
+    fn from(mu: &'a ExternalMu) -> Self {
+        Self::ExternalMu(mu)
     }
 }
 
@@ -631,6 +655,23 @@ mod tests {
 
         let pqdsa_key = evp_key_pqdsa_generate(NID_MLDSA44).expect("ML-DSA-44 keygen");
         assert!(input.validate_for_key(&pqdsa_key).is_err());
+    }
+
+    #[cfg(feature = "unstable")]
+    #[test]
+    fn prehashed_input_validates_external_mu_kind_and_parameter_set() {
+        use crate::pqdsa::key_pair::evp_key_pqdsa_generate;
+        use crate::signature::ml_dsa::MU_LEN;
+        use crate::signature::ML_DSA_44;
+
+        let mu = ExternalMu::import_less_safe(&[0; MU_LEN], &ML_DSA_44).expect("valid mu length");
+        let input = PreHashedInput::from(&mu);
+        let key = evp_key_pqdsa_generate(NID_MLDSA44).expect("ML-DSA-44 keygen");
+        assert_eq!(input.validate_for_key(&key).unwrap(), mu.as_ref());
+
+        let other_key = evp_key_pqdsa_generate(NID_MLDSA65).expect("ML-DSA-65 keygen");
+        assert!(input.validate_for_key(&other_key).is_err());
+        assert!(input.validate_for_key(&generate_ed25519()).is_err());
     }
 
     #[test]
