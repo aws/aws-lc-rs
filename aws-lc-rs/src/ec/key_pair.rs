@@ -303,7 +303,7 @@ impl EcdsaKeyPair {
         }
         let out_sig = self
             .evp_pkey
-            .sign_digest(digest, No_EVP_PKEY_CTX_consumer)?;
+            .sign_digest(digest.into(), No_EVP_PKEY_CTX_consumer)?;
 
         Ok(match self.algorithm.sig_format {
             EcdsaSignatureFormat::ASN1 => Signature::new(|slice| {

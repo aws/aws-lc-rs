@@ -25,6 +25,31 @@ use core::ffi::c_int;
 use std::ptr::{null, null_mut};
 use zeroize::Zeroizing;
 
+/// Pre-hashed input to `EVP_PKEY_sign` / `EVP_PKEY_verify`.
+///
+/// Keep the input kind until it is checked against the key: PQDSA interprets
+/// these bytes as an ML-DSA message representative, not a hash digest.
+#[derive(Clone, Copy)]
+pub(crate) enum PreHashedInput<'a> {
+    Digest(&'a Digest),
+}
+
+impl<'a> PreHashedInput<'a> {
+    fn validate_for_key(self, key: &LcPtr<EVP_PKEY>) -> Result<&'a [u8], Unspecified> {
+        let is_pqdsa = key.as_const().id() == EVP_PKEY_PQDSA;
+        match self {
+            Self::Digest(digest) if !is_pqdsa => Ok(digest.as_ref()),
+            Self::Digest(_) => Err(Unspecified),
+        }
+    }
+}
+
+impl<'a> From<&'a Digest> for PreHashedInput<'a> {
+    fn from(digest: &'a Digest) -> Self {
+        Self::Digest(digest)
+    }
+}
+
 impl PartialEq<Self> for LcPtr<EVP_PKEY> {
     /// Only compares params and public key
     fn eq(&self, other: &Self) -> bool {
@@ -375,12 +400,13 @@ impl LcPtr<EVP_PKEY> {
 
     pub(crate) fn sign_digest<F>(
         &self,
-        digest: &Digest,
+        input: PreHashedInput<'_>,
         padding_fn: Option<F>,
     ) -> Result<Box<[u8]>, Unspecified>
     where
         F: EVP_PKEY_CTX_consumer,
     {
+        let input_bytes = input.validate_for_key(self)?;
         let mut pctx = self.create_EVP_PKEY_CTX()?;
 
         if 1 != unsafe { EVP_PKEY_sign_init(pctx.as_mut_ptr()) } {
@@ -391,15 +417,14 @@ impl LcPtr<EVP_PKEY> {
             pad_fn(pctx.as_mut_ptr())?;
         }
 
-        let msg_digest = digest.as_ref();
         let mut sig_len = 0;
         if 1 != unsafe {
             EVP_PKEY_sign(
                 pctx.as_mut_ptr(),
                 null_mut(),
                 &mut sig_len,
-                msg_digest.as_ptr(),
-                msg_digest.len(),
+                input_bytes.as_ptr(),
+                input_bytes.len(),
             )
         } {
             return Err(Unspecified);
@@ -411,8 +436,8 @@ impl LcPtr<EVP_PKEY> {
                 pctx.as_mut_ptr(),
                 signature.as_mut_ptr(),
                 &mut sig_len,
-                msg_digest.as_ptr(),
-                msg_digest.len(),
+                input_bytes.as_ptr(),
+                input_bytes.len(),
             )
         }) {
             return Err(Unspecified);
@@ -474,13 +499,14 @@ impl LcPtr<EVP_PKEY> {
 
     pub(crate) fn verify_digest_sig<F>(
         &self,
-        digest: &Digest,
+        input: PreHashedInput<'_>,
         padding_fn: Option<F>,
         signature: &[u8],
     ) -> Result<(), Unspecified>
     where
         F: EVP_PKEY_CTX_consumer,
     {
+        let input_bytes = input.validate_for_key(self)?;
         let mut pctx = self.create_EVP_PKEY_CTX()?;
 
         if 1 != unsafe { EVP_PKEY_verify_init(pctx.as_mut_ptr()) } {
@@ -491,15 +517,13 @@ impl LcPtr<EVP_PKEY> {
             pad_fn(pctx.as_mut_ptr())?;
         }
 
-        let msg_digest = digest.as_ref();
-
         if 1 == unsafe {
             indicator_check!(EVP_PKEY_verify(
                 pctx.as_mut_ptr(),
                 signature.as_ptr(),
                 signature.len(),
-                msg_digest.as_ptr(),
-                msg_digest.len(),
+                input_bytes.as_ptr(),
+                input_bytes.len(),
             ))
         } {
             Ok(())
@@ -591,6 +615,22 @@ mod tests {
     fn generate_x25519() -> LcPtr<EVP_PKEY> {
         LcPtr::<EVP_PKEY>::generate(EVP_PKEY_X25519, No_EVP_PKEY_CTX_consumer)
             .expect("x25519 keygen")
+    }
+
+    #[test]
+    fn prehashed_input_validates_digest_kind() {
+        use crate::aws_lc::NID_secp521r1;
+        use crate::ec::evp_key_generate;
+        use crate::pqdsa::key_pair::evp_key_pqdsa_generate;
+
+        // SHA-512 has the same output length as mu, so length alone cannot distinguish them.
+        let digest = digest::digest(&digest::SHA512, b"message");
+        let input = PreHashedInput::from(&digest);
+        let ec_key = evp_key_generate(NID_secp521r1).expect("P-521 keygen");
+        assert_eq!(input.validate_for_key(&ec_key).unwrap(), digest.as_ref());
+
+        let pqdsa_key = evp_key_pqdsa_generate(NID_MLDSA44).expect("ML-DSA-44 keygen");
+        assert!(input.validate_for_key(&pqdsa_key).is_err());
     }
 
     #[test]
