@@ -102,7 +102,7 @@ pub(crate) fn parse_pqdsa_public_key(
 /// with no context configured.
 ///
 /// Callers are expected to have already bounded `context` to
-/// [`crate::signature::MAX_SIGNATURE_CONTEXT_LEN`]; AWS-LC also enforces this,
+/// `crate::signature::MAX_SIGNATURE_CONTEXT_LEN`; AWS-LC also enforces this,
 /// so an over-long context fails here rather than being truncated.
 //
 // AWS-LC has renamed this entry point to
