@@ -14,6 +14,8 @@ use crate::pqdsa::signature_context_consumer;
 use crate::pqdsa::{parse_pqdsa_public_key, AlgorithmID};
 use crate::ptr::LcPtr;
 #[cfg(feature = "unstable")]
+use crate::signature::ml_dsa::ExternalMu;
+#[cfg(feature = "unstable")]
 use crate::signature::MAX_SIGNATURE_CONTEXT_LEN;
 use crate::signature::{ParsedPublicKey, ParsedVerificationAlgorithm, VerificationAlgorithm};
 use crate::{digest, sealed};
@@ -165,8 +167,9 @@ impl VerificationAlgorithm for PqdsaVerificationAlgorithm {
     }
 }
 
-/// A post-quantum public key, for verification operations that are specific to the
-/// post-quantum signature family -- currently, verification with a context string.
+/// A post-quantum public key, for operations that are specific to the post-quantum signature
+/// family -- currently, verification with a context string, and deriving and verifying an
+/// ML-DSA "external mu" (see [`crate::signature::ml_dsa`]).
 ///
 /// Build one from a [`ParsedPublicKey`] with [`Self::new`], which fails for a key outside this
 /// family, or from a [`PqdsaKeyPair`](crate::signature::PqdsaKeyPair) with `From`. Either way
@@ -245,6 +248,10 @@ impl PqdsaVerifier {
         }
     }
 
+    pub(crate) fn key(&self) -> &LcPtr<EVP_PKEY> {
+        &self.evp_pkey
+    }
+
     /// Verifies that `signature` is a valid signature of `msg`, with an empty context string.
     ///
     /// Equivalent to [`ParsedPublicKey::verify_sig`].
@@ -291,6 +298,30 @@ impl PqdsaVerifier {
             return Err(Unspecified);
         }
         self.verify_context(msg, context, signature)
+    }
+
+    /// Verifies that `signature` is a valid signature of the ML-DSA message representative
+    /// `mu` ("external mu").
+    ///
+    /// This authenticates the supplied `mu`, not the message or context claimed to have
+    /// produced it. To verify a message, derive `mu` from it and the expected context with a
+    /// [`MuContext`](crate::signature::ml_dsa::MuContext) built from this verifier. A `mu`
+    /// derived that way is checked against this key; an
+    /// [imported value](ExternalMu::import_less_safe) has no key binding to check. See
+    /// [`crate::signature::ml_dsa`].
+    ///
+    /// # Errors
+    /// `error::Unspecified` if `mu` was derived for a different algorithm or under a different
+    /// key, or if the signature is invalid.
+    //
+    // # FIPS
+    // Approved for all supported algorithms: ML-DSA-44, ML-DSA-65, ML-DSA-87.
+    pub fn verify_external_mu(&self, mu: &ExternalMu, signature: &[u8]) -> Result<(), Unspecified> {
+        if mu.algorithm() != self.algorithm {
+            return Err(Unspecified);
+        }
+        self.evp_pkey
+            .verify_digest_sig(mu.into(), No_EVP_PKEY_CTX_consumer, signature)
     }
 
     /// Shared implementation of [`Self::verify`] and [`Self::verify_with_context`].

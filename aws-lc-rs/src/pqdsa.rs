@@ -21,6 +21,14 @@ pub(crate) enum AlgorithmID {
 }
 
 impl AlgorithmID {
+    #[cfg(feature = "unstable")]
+    pub(crate) const fn is_ml_dsa(&self) -> bool {
+        // Keep this exhaustive so new PQDSA schemes do not implicitly accept ML-DSA mu.
+        match self {
+            Self::ML_DSA_44 | Self::ML_DSA_65 | Self::ML_DSA_87 => true,
+        }
+    }
+
     #[allow(dead_code)]
     pub(crate) const fn from_nid(nid: c_int) -> Result<Self, Unspecified> {
         match nid {
