@@ -4,7 +4,10 @@
 pub(crate) mod key_pair;
 pub(crate) mod signature;
 
-use crate::aws_lc::{EVP_PKEY, EVP_PKEY_PQDSA, NID_MLDSA44, NID_MLDSA65, NID_MLDSA87};
+use crate::aws_lc::{
+    EVP_PKEY_CTX_set_signature_context, EVP_PKEY, EVP_PKEY_CTX, EVP_PKEY_PQDSA, NID_MLDSA44,
+    NID_MLDSA65, NID_MLDSA87,
+};
 use crate::error::{KeyRejected, Unspecified};
 use crate::ptr::LcPtr;
 use core::ffi::c_int;
@@ -18,6 +21,14 @@ pub(crate) enum AlgorithmID {
 }
 
 impl AlgorithmID {
+    #[cfg(feature = "unstable")]
+    pub(crate) const fn is_ml_dsa(&self) -> bool {
+        // Keep this exhaustive so new PQDSA schemes do not implicitly accept ML-DSA mu.
+        match self {
+            Self::ML_DSA_44 | Self::ML_DSA_65 | Self::ML_DSA_87 => true,
+        }
+    }
+
     #[allow(dead_code)]
     pub(crate) const fn from_nid(nid: c_int) -> Result<Self, Unspecified> {
         match nid {
@@ -90,6 +101,29 @@ pub(crate) fn parse_pqdsa_public_key(
             EVP_PKEY_PQDSA,
         ))
         .and_then(|key| validate_pqdsa_evp_key(&key, id).map(|()| key))
+}
+
+/// Returns an `EVP_PKEY_CTX` consumer that sets `context` as the signature context string.
+///
+/// An empty `context` is a no-op, which is equivalent to configuring no context. AWS-LC
+/// rejects a `context` longer than `crate::signature::MAX_SIGNATURE_CONTEXT_LEN`.
+//
+// AWS-LC renamed this function to |EVP_PKEY_CTX_set1_signature_context_string| and kept the
+// old name as an alias. Use the old name until aws-lc-fips-sys has the new one.
+pub(crate) fn signature_context_consumer(
+    context: &[u8],
+) -> impl Fn(*mut EVP_PKEY_CTX) -> Result<(), ()> + '_ {
+    move |pctx| {
+        if context.is_empty() {
+            return Ok(());
+        }
+        if 1 == unsafe { EVP_PKEY_CTX_set_signature_context(pctx, context.as_ptr(), context.len()) }
+        {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
 }
 
 #[cfg(test)]

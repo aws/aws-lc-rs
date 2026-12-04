@@ -614,4 +614,189 @@ mod pqdsa {
     mldsa_generate_sign_verify!(mldsa_44_generate_sign_verify, &ML_DSA_44_SIGNING, ML_DSA_44);
     mldsa_generate_sign_verify!(mldsa_65_generate_sign_verify, &ML_DSA_65_SIGNING, ML_DSA_65);
     mldsa_generate_sign_verify!(mldsa_87_generate_sign_verify, &ML_DSA_87_SIGNING, ML_DSA_87);
+
+    /// With an empty context, the context-string entry points perform the same approved
+    /// operation as `sign` and `verify_sig`. Building a verifier performs no cryptographic
+    /// operation.
+    #[cfg(feature = "unstable")]
+    #[test]
+    fn mldsa_empty_context_is_approved() {
+        use crate::signature::{ParsedPublicKey, PqdsaVerifier};
+
+        let message = TEST_MESSAGE.as_bytes();
+
+        for signing_alg in [&ML_DSA_44_SIGNING, &ML_DSA_65_SIGNING, &ML_DSA_87_SIGNING] {
+            let keypair = PqdsaKeyPair::generate(signing_alg).unwrap();
+
+            let mut signature = vec![0u8; signing_alg.signature_len()];
+            let signature_len = assert_fips_status_indicator!(
+                keypair.sign_with_context(message, b"", &mut signature),
+                FipsServiceStatus::Approved
+            )
+            .unwrap();
+            assert_eq!(signature_len, signature.len());
+
+            let public_key = ParsedPublicKey::new(
+                signing_alg.verification_algorithm(),
+                keypair.public_key().as_ref(),
+            )
+            .unwrap();
+            let from_public_key = assert_fips_status_indicator!(
+                PqdsaVerifier::new(&public_key),
+                FipsServiceStatus::Unset
+            )
+            .unwrap();
+            let from_keypair = assert_fips_status_indicator!(
+                PqdsaVerifier::from(&keypair),
+                FipsServiceStatus::Unset
+            );
+
+            for verifier in [&from_public_key, &from_keypair] {
+                assert_fips_status_indicator!(
+                    verifier.verify(message, &signature),
+                    FipsServiceStatus::Approved
+                )
+                .unwrap();
+                assert_fips_status_indicator!(
+                    verifier.verify_with_context(message, b"", &signature),
+                    FipsServiceStatus::Approved
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    /// A context-capable FIPS module performs and reports approved operations with a non-empty
+    /// context. The bundled module rejects them, and every module rejects over-long contexts,
+    /// without reporting an approved operation.
+    #[cfg(feature = "unstable")]
+    #[test]
+    fn mldsa_non_empty_context() {
+        use crate::signature::{ParsedPublicKey, PqdsaVerifier, MAX_SIGNATURE_CONTEXT_LEN};
+
+        const CONTEXT: &[u8] = b"context";
+        const LONG_CONTEXT: &[u8] = &[0u8; MAX_SIGNATURE_CONTEXT_LEN + 1];
+        let message = TEST_MESSAGE.as_bytes();
+
+        for signing_alg in [&ML_DSA_44_SIGNING, &ML_DSA_65_SIGNING, &ML_DSA_87_SIGNING] {
+            let keypair = PqdsaKeyPair::generate(signing_alg).unwrap();
+
+            // A valid empty-context signature, so that unsupported or over-long contexts are
+            // rejected for the context and not for a malformed signature.
+            let mut empty_signature = vec![0u8; signing_alg.signature_len()];
+            keypair.sign(message, &mut empty_signature).unwrap();
+
+            let public_key = ParsedPublicKey::new(
+                signing_alg.verification_algorithm(),
+                keypair.public_key().as_ref(),
+            )
+            .unwrap();
+            let verifiers = [
+                PqdsaVerifier::new(&public_key).unwrap(),
+                PqdsaVerifier::from(&keypair),
+            ];
+
+            let mut context_signature = vec![0u8; signing_alg.signature_len()];
+            let supports_context = keypair
+                .sign_with_context(message, CONTEXT, &mut context_signature)
+                .is_ok();
+            match crate::fips_version() {
+                Some(4) => assert!(
+                    !supports_context,
+                    "the FIPS 4 module should reject non-empty contexts"
+                ),
+                Some(version) if version >= 5 => assert!(
+                    supports_context,
+                    "FIPS {version} should support non-empty contexts"
+                ),
+                _ => {}
+            }
+
+            if supports_context {
+                assert_fips_status_indicator!(
+                    keypair.sign_with_context(message, CONTEXT, &mut context_signature),
+                    FipsServiceStatus::Approved
+                )
+                .unwrap();
+                for verifier in &verifiers {
+                    assert_fips_status_indicator!(
+                        verifier.verify_with_context(message, CONTEXT, &context_signature),
+                        FipsServiceStatus::Approved
+                    )
+                    .unwrap();
+                }
+            } else {
+                let mut unused = vec![0u8; signing_alg.signature_len()];
+                assert_fips_status_indicator!(
+                    keypair.sign_with_context(message, CONTEXT, &mut unused),
+                    FipsServiceStatus::Unset
+                )
+                .unwrap_err();
+                for verifier in &verifiers {
+                    assert_fips_status_indicator!(
+                        verifier.verify_with_context(message, CONTEXT, &empty_signature),
+                        FipsServiceStatus::Unset
+                    )
+                    .unwrap_err();
+                }
+            }
+
+            let mut unused = vec![0u8; signing_alg.signature_len()];
+            assert_fips_status_indicator!(
+                keypair.sign_with_context(message, LONG_CONTEXT, &mut unused),
+                FipsServiceStatus::Unset
+            )
+            .unwrap_err();
+            for verifier in &verifiers {
+                assert_fips_status_indicator!(
+                    verifier.verify_with_context(message, LONG_CONTEXT, &empty_signature),
+                    FipsServiceStatus::Unset
+                )
+                .unwrap_err();
+            }
+        }
+    }
+
+    /// Signing and verifying an external `mu` are the same approved ML-DSA operations as
+    /// ordinary signing and verification, including for an imported `mu`, whose derivation
+    /// the indicator cannot see.
+    #[cfg(feature = "unstable")]
+    #[test]
+    fn mldsa_external_mu_is_approved() {
+        use crate::signature::ml_dsa::{ExternalMu, MuContext};
+        use crate::signature::{ParsedPublicKey, PqdsaVerifier};
+
+        for signing_alg in [&ML_DSA_44_SIGNING, &ML_DSA_65_SIGNING, &ML_DSA_87_SIGNING] {
+            let keypair = PqdsaKeyPair::generate(signing_alg).unwrap();
+            let public_key = ParsedPublicKey::new(
+                signing_alg.verification_algorithm(),
+                keypair.public_key().as_ref(),
+            )
+            .unwrap();
+            let verifier = PqdsaVerifier::new(&public_key).unwrap();
+            let mut stream = MuContext::new_with_context(&verifier, b"protocol").unwrap();
+            stream.update(TEST_MESSAGE.as_bytes()).unwrap();
+            let derived =
+                assert_fips_status_indicator!(stream.finish(), FipsServiceStatus::Approved)
+                    .unwrap();
+            let imported =
+                ExternalMu::import_less_safe(derived.as_ref(), verifier.algorithm()).unwrap();
+
+            for mu in [&derived, &imported] {
+                let mut signature = vec![0u8; signing_alg.signature_len()];
+                let signature_len = assert_fips_status_indicator!(
+                    keypair.sign_external_mu(mu, &mut signature),
+                    FipsServiceStatus::Approved
+                )
+                .unwrap();
+                assert_eq!(signature_len, signature.len());
+
+                assert_fips_status_indicator!(
+                    verifier.verify_external_mu(mu, &signature),
+                    FipsServiceStatus::Approved
+                )
+                .unwrap();
+            }
+        }
+    }
 }
