@@ -29,7 +29,6 @@ doc = false
 cc = { workspace = true, features = ["parallel"] }
 cmake = { workspace = true }
 dunce = { workspace = true }
-fs_extra = { workspace = true }
 bindgen = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]

@@ -76,7 +76,6 @@ fips = ['dep:bindgen']
 [build-dependencies]
 cmake.workspace = true
 dunce.workspace = true
-fs_extra.workspace = true
 cc = { workspace = true, features = ["parallel"] }
 bindgen = { workspace = true, optional = true }
 

@@ -1612,6 +1612,23 @@ pub(crate) fn emit_source_library_metadata(
     }
 }
 
+/// Merge a nested include directory, keeping the header from the first include path.
+fn copy_include_dir(source: &Path, target: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(target)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let source = entry.path();
+        let target = target.join(entry.file_name());
+        // Installed include trees can contain symlinks to both headers and directories.
+        if std::fs::metadata(&source)?.is_dir() {
+            copy_include_dir(&source, &target)?;
+        } else if !target.try_exists()? {
+            std::fs::copy(source, target)?;
+        }
+    }
+    Ok(())
+}
+
 fn setup_include_paths(out_dir: &Path, manifest_dir: &Path) -> PathBuf {
     let mut include_paths = vec![
         get_rust_include_path(manifest_dir),
@@ -1638,11 +1655,7 @@ fn setup_include_paths(out_dir: &Path, manifest_dir: &Path) -> PathBuf {
                 continue;
             }
 
-            // prefer the earliest paths
-            let options = fs_extra::dir::CopyOptions::new()
-                .skip_exist(true)
-                .copy_inside(true);
-            fs_extra::dir::copy(child.path(), &include_dir, &options)
+            copy_include_dir(&child.path(), &include_dir.join(child.file_name()))
                 .expect("Failed to copy include directory during build setup");
         }
     }
@@ -1898,6 +1911,50 @@ const COPYRIGHT: &str = r"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn include_directory_merge_preserves_earlier_headers_and_empty_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = temp.path().join("first");
+        let later = temp.path().join("later");
+        let output = temp.path().join("out");
+        std::fs::create_dir_all(first.join("nested/empty")).unwrap();
+        std::fs::create_dir_all(later.join("nested")).unwrap();
+        std::fs::write(first.join("nested/shared.h"), "first").unwrap();
+        std::fs::write(later.join("nested/shared.h"), "later").unwrap();
+        std::fs::write(later.join("new.h"), "new").unwrap();
+
+        super::copy_include_dir(&first, &output).unwrap();
+        super::copy_include_dir(&later, &output).unwrap();
+
+        assert_eq!(
+            std::fs::read(output.join("nested/shared.h")).unwrap(),
+            b"first"
+        );
+        assert_eq!(std::fs::read(output.join("new.h")).unwrap(), b"new");
+        assert!(output.join("nested/empty").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn include_directory_follows_links_to_headers_and_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let external = temp.path().join("external");
+        let output = temp.path().join("out");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::create_dir(&external).unwrap();
+        std::fs::write(external.join("header.h"), "header").unwrap();
+        std::os::unix::fs::symlink(&external, source.join("linked_dir")).unwrap();
+        std::os::unix::fs::symlink(external.join("header.h"), source.join("linked.h")).unwrap();
+
+        super::copy_include_dir(&source, &output).unwrap();
+        assert_eq!(
+            std::fs::read(output.join("linked_dir/header.h")).unwrap(),
+            b"header"
+        );
+        assert_eq!(std::fs::read(output.join("linked.h")).unwrap(), b"header");
+    }
 
     // -------------------------------------------------------------------------
     // parse_to_bool tests
