@@ -260,7 +260,9 @@ impl PqdsaKeyPair {
     ///
     /// With the `fips` feature, support depends on the selected AWS-LC FIPS module. The module
     /// bundled with `aws-lc-fips-sys` rejects non-empty contexts; a system-provided module may
-    /// support them.
+    /// support them. To find out before making a call, check
+    /// [`fips_version`](crate::fips_version): module version 4 rejects non-empty contexts, and
+    /// version 5 and later support them.
     ///
     /// ```
     /// # #[cfg(not(feature = "fips"))]
@@ -285,8 +287,9 @@ impl PqdsaKeyPair {
     ///
     /// # Errors
     /// Returns `Unspecified` if `context` is longer than
-    /// [`MAX_SIGNATURE_CONTEXT_LEN`](crate::signature::MAX_SIGNATURE_CONTEXT_LEN), if
-    /// `signature` is too small, or if signing fails.
+    /// [`MAX_SIGNATURE_CONTEXT_LEN`](crate::signature::MAX_SIGNATURE_CONTEXT_LEN), if the
+    /// linked AWS-LC library does not support a non-empty `context`, if `signature` is too
+    /// small, or if signing fails.
     //
     // # FIPS
     // Non-empty contexts are not approved by the bundled FIPS module, which rejects them.
