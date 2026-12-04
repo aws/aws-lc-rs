@@ -15,7 +15,7 @@ fips = ["aws-lc-rs/fips"]
 asan = ["aws-lc-rs/asan"]
 
 [dev-dependencies]
-aws-lc-rs = { version = "1.0", path = "../aws-lc-rs", features = ["ring-sig-verify", "unstable"] }
+aws-lc-rs = { version = "1.0", path = "../aws-lc-rs", features = ["alloc", "ring-sig-verify", "unstable"] }
 untrusted.workspace = true
 paste.workspace = true
 criterion = { workspace = true, features = ["csv_output"] }
@@ -24,6 +24,10 @@ openssl = { workspace = true, features = ["vendored"] }
 
 [[bench]]
 name = "aead_benchmark"
+harness = false
+
+[[bench]]
+name = "tls_record_benchmark"
 harness = false
 
 [[bench]]

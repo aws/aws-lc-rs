@@ -738,6 +738,8 @@ where
     }
 }
 
+// Public items naming an `alloc` collection type require the `alloc` feature, which
+// `ring-io` enables.
 #[cfg(feature = "ring-io")]
 impl From<&PublicKey> for PublicKeyComponents<Vec<u8>> {
     fn from(public_key: &PublicKey) -> Self {

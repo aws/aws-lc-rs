@@ -34,12 +34,15 @@ See our [User Guide](https://aws.github.io/aws-lc-rs/) for guidance on installin
 
 ##### alloc (default)
 
-Allows implementation to allocate values of arbitrary size. (The meaning of this feature differs
-from the "alloc" feature of *ring*.) Currently, this is required by the `io::writer` module.
+Enables public functions whose signatures use collection types from the `alloc` crate, such
+as `Vec`. (The meaning of this feature differs from the "alloc" feature of *ring*.) Currently,
+this is required by `seal_out_of_place_append` on `aead::LessSafeKey` and
+`aead::TlsRecordSealingKey`. This feature does not determine whether the implementation
+allocates memory.
 
 ##### ring-io (default)
 
-Enable feature to access the  `io`  module.
+Enable feature to access the  `io`  module. This feature also enables `alloc`.
 
 ##### ring-sig-verify (default)
 

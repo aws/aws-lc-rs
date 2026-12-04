@@ -183,6 +183,40 @@ impl TlsRecordSealingKey {
         )
     }
 
+    /// Encrypts and signs (“seals”) `in_plaintext` followed by `extra_in`, appending the
+    /// ciphertext and then the tag to `out`, and leaves `in_plaintext` untouched.
+    ///
+    /// This is [`Self::seal_out_of_place_scatter`] for a caller that appends records to a
+    /// `Vec<u8>`: it writes into the spare capacity of `out`, reserving more if needed,
+    /// so that the output does not have to be initialized (zero-filled) first. `out`
+    /// grows by `in_plaintext.len() + extra_in.len() + self.algorithm().tag_len()` bytes
+    /// once the seal has succeeded.
+    ///
+    /// `nonce` must be unique and incremented per sealing operation, as for the other
+    /// sealing methods: all of them advance the same counter.
+    ///
+    /// # Errors
+    /// `error::Unspecified` if the encryption operation fails; `out` then keeps its
+    /// length and contents.
+    #[cfg(feature = "alloc")]
+    #[cfg_attr(aws_lc_rs_docsrs, doc(cfg(feature = "alloc")))]
+    #[inline]
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn seal_out_of_place_append<A>(
+        &mut self,
+        nonce: Nonce,
+        aad: Aad<A>,
+        in_plaintext: &[u8],
+        extra_in: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<(), Unspecified>
+    where
+        A: AsRef<[u8]>,
+    {
+        self.key
+            .seal_out_of_place_append(nonce, aad.as_ref(), in_plaintext, extra_in, out)
+    }
+
     /// The key's AEAD algorithm.
     #[inline]
     #[must_use]
