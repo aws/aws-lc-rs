@@ -235,6 +235,27 @@ create_pointer!(EVP_AEAD_CTX, EVP_AEAD_CTX_free);
 create_pointer!(EVP_CIPHER_CTX, EVP_CIPHER_CTX_free);
 create_pointer!(CMAC_CTX, CMAC_CTX_free);
 
+#[cfg(feature = "unstable")]
+mod x509 {
+    use super::Pointer;
+    use crate::aws_lc::{
+        ASN1_STRING_free, GENERAL_NAME_free, OPENSSL_sk_free, X509_EXTENSION_free, X509_NAME_free,
+        X509_REQ_free, X509_STORE_CTX_free, X509_STORE_free, X509_free, ASN1_STRING, GENERAL_NAME,
+        OPENSSL_STACK, X509, X509_EXTENSION, X509_NAME, X509_REQ, X509_STORE, X509_STORE_CTX,
+    };
+
+    create_pointer!(X509, X509_free);
+    create_pointer!(X509_NAME, X509_NAME_free);
+    create_pointer!(X509_REQ, X509_REQ_free);
+    create_pointer!(X509_STORE, X509_STORE_free);
+    create_pointer!(X509_STORE_CTX, X509_STORE_CTX_free);
+    create_pointer!(X509_EXTENSION, X509_EXTENSION_free);
+    create_pointer!(GENERAL_NAME, GENERAL_NAME_free);
+    create_pointer!(ASN1_STRING, ASN1_STRING_free);
+    // Container only. The caller must own every element until the stack is dropped.
+    create_pointer!(OPENSSL_STACK, OPENSSL_sk_free);
+}
+
 #[cfg(test)]
 mod tests {
     use crate::aws_lc::BIGNUM;

@@ -15,3 +15,5 @@ pub mod digest;
 
 #[deprecated(since = "1.18.0", note = "use `aws_lc_rs::signature` instead")]
 pub mod signature;
+
+pub mod x509;

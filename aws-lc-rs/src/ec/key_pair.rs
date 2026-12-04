@@ -206,6 +206,11 @@ impl EcdsaKeyPair {
         PrivateKey(self)
     }
 
+    #[cfg(feature = "unstable")]
+    pub(crate) fn evp_pkey(&self) -> &LcPtr<EVP_PKEY> {
+        &self.evp_pkey
+    }
+
     /// The [`EcdsaSigningAlgorithm`] this key pair is bound to.
     #[must_use]
     pub fn algorithm(&self) -> &'static EcdsaSigningAlgorithm {
