@@ -92,7 +92,7 @@ pub fn ERR_GET_FUNC(_packed_error: u32) -> i32 {
 }
 
 #[cfg(feature = "all-bindings")]
-use std::os::raw::{c_char, c_long, c_void};
+use core::ffi::{c_char, c_long, c_void};
 
 /// Returns a memory BIO's length and writes a pointer to its contents to `pp`.
 ///

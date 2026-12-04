@@ -12,7 +12,7 @@ pub(in crate::rsa) mod rfc8017 {
     use crate::cbs;
     use crate::error::{KeyRejected, Unspecified};
     use crate::ptr::{DetachableLcPtr, LcPtr};
-    use std::ptr::null_mut;
+    use core::ptr::null_mut;
 
     /// DER encode a RSA public key to `RSAPublicKey` structure.
     pub(in crate::rsa) fn encode_public_key_der(
@@ -96,9 +96,10 @@ pub(in crate::rsa) mod rfc5280 {
     pub(in crate::rsa) fn decode_public_key_der(
         value: &[u8],
     ) -> Result<LcPtr<EVP_PKEY>, KeyRejected> {
-        LcPtr::<EVP_PKEY>::parse_rfc5280_public_key(value, EVP_PKEY_RSA).or(
-            // Does anyone encode with this OID?
-            LcPtr::<EVP_PKEY>::parse_rfc5280_public_key(value, EVP_PKEY_RSA_PSS),
-        )
+        LcPtr::<EVP_PKEY>::parse_rfc5280_public_key(value, EVP_PKEY_RSA).or_else(|_| {
+            // `id-RSASSA-PSS` (RFC 4055). The key keeps this type, so AWS-LC limits it to
+            // RSASSA-PSS signatures.
+            LcPtr::<EVP_PKEY>::parse_rfc5280_public_key(value, EVP_PKEY_RSA_PSS)
+        })
     }
 }

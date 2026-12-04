@@ -20,9 +20,9 @@ use crate::signature::{ParsedPublicKey, ParsedVerificationAlgorithm, Verificatio
 use crate::{digest, sealed};
 use core::fmt;
 use core::fmt::{Debug, Formatter};
-use std::mem::MaybeUninit;
-use std::ops::Deref;
-use std::ptr::null_mut;
+use core::mem::MaybeUninit;
+use core::ops::Deref;
+use core::ptr::null_mut;
 #[cfg(feature = "ring-sig-verify")]
 use untrusted::Input;
 

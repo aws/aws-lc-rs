@@ -1075,7 +1075,7 @@ impl AsRef<[u8]> for Tag {
 }
 
 impl core::fmt::Debug for Tag {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> core::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_tuple("Tag").finish()
     }
 }

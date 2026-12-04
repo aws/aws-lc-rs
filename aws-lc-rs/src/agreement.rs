@@ -547,7 +547,7 @@ unsafe impl Send for PublicKey {}
 unsafe impl Sync for PublicKey {}
 
 impl Debug for PublicKey {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str(&format!(
             "PublicKey {{ algorithm: {:?}, bytes: \"{}\" }}",
             self.inner_key.algorithm(),

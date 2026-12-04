@@ -20,10 +20,10 @@ mod win_x86_64;
 use crate::nasm_builder::NasmBuilder;
 use crate::{
     cargo_env, compiler_is_cl_like, emit_warning, env_var_to_bool, execute_command,
-    export_crate_compilers, find_clang_cl, get_crate_cc, get_crate_cflags, is_cross_compiling,
-    is_link_whole_archive, is_no_asm, is_small, out_dir, requested_c_std, set_env_for_target,
-    should_build_jitter_entropy, target, target_arch, target_env, target_is_msvc, target_os,
-    target_vendor, use_prebuilt_nasm, CStdRequested, EnvGuard, OutputLibType,
+    export_crate_overrides, find_clang_cl, is_cross_compiling, is_link_whole_archive, is_no_asm,
+    is_small, out_dir, requested_c_std, set_env_for_target, should_build_jitter_entropy, target,
+    target_arch, target_env, target_is_msvc, target_os, target_vendor, use_prebuilt_nasm,
+    CStdRequested, EnvGuard, OutputLibType,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -205,11 +205,10 @@ impl CcBuilder {
     ///
     /// Clones share the template's caches, so cc identifies the compiler once for
     /// all of them. With cc < 1.2.57 clones also share env reads: call this only
-    /// after the crate's `CC`/`CFLAGS` are exported (by `prepare_builder`, or by
-    /// the `CMake` build before `apply_universal_build_options`), and not for builds
-    /// that alter `CFLAGS` or `CPPFLAGS` (jitterentropy, the memcmp probe). Never use the
-    /// template directly: on cc 1.6+ that would snapshot the environment for every
-    /// later clone.
+    /// after compiler selection and any crate CFLAGS override are in place. Do not
+    /// use it for builds with different flags (jitterentropy, the memcmp probe),
+    /// or use the template directly: on cc 1.6+ that would snapshot the environment
+    /// for every later clone.
     fn new_build(&self) -> cc::Build {
         self.build_template.clone()
     }
@@ -388,10 +387,7 @@ impl CcBuilder {
     }
 
     pub fn prepare_builder(&self) -> cc::Build {
-        if let Some(cflags) = get_crate_cflags() {
-            set_env_for_target("CFLAGS", cflags);
-        }
-        export_crate_compilers();
+        export_crate_overrides();
 
         let mut cc_build = self.create_builder();
         let (_, build_options) = self.collect_universal_build_options(&cc_build, false);
@@ -622,8 +618,8 @@ impl CcBuilder {
     fn jitter_entropy_cflags_guards(is_cl_like: bool) -> JitterEntropyCflagsGuards {
         let filter_flags = |value: &str| -> String {
             let filtered: String = value
-                .split_whitespace()
-                .filter(|flag| !flag.starts_with("-O") && !flag.starts_with("/O"))
+                .split_ascii_whitespace()
+                .filter(|flag| !is_optimization_flag(flag))
                 .collect::<Vec<_>>()
                 .join(" ");
             if is_cl_like {
@@ -1007,7 +1003,7 @@ impl CcBuilder {
 ///
 /// cc's `envflags` collects flags from EVERY form that is set, so overriding or
 /// suppressing user flags must handle all of them (see `target_env_names`).
-fn cc_env_flags_names() -> Vec<String> {
+pub(crate) fn cc_env_flags_names() -> Vec<String> {
     ["CFLAGS", "CPPFLAGS"]
         .into_iter()
         .flat_map(target_env_names)
@@ -1020,22 +1016,18 @@ fn cc_env_flags_names() -> Vec<String> {
 /// `TARGET_` form when cross-compiling and the `HOST_` form otherwise; both are
 /// listed so that callers need not know which applies.
 fn target_env_names(var: &str) -> Vec<String> {
-    let target = target();
-    // cc 1.2.26 replaces only `-`, while newer versions replace both `-` and `.`.
-    // Include both spellings because either version may satisfy our dependency range.
-    let target_u_legacy = target.replace('-', "_");
-    let target_u = target.replace(['-', '.'], "_");
-    let mut names = vec![
-        format!("{var}_{target}"),
-        format!("{var}_{target_u_legacy}"),
-    ];
-    if target_u != target_u_legacy {
-        names.push(format!("{var}_{target_u}"));
+    let mut names = crate::cc_env_names_for_kinds(var, &["HOST", "TARGET"]);
+    // Also guard the legacy dash-only spelling; supported cc releases normalize
+    // both dashes and dots.
+    let legacy = format!("{var}_{}", target().replace('-', "_"));
+    if !names.contains(&legacy) {
+        names.insert(1, legacy);
     }
-    names.push(format!("HOST_{var}"));
-    names.push(format!("TARGET_{var}"));
-    names.push(var.to_string());
     names
+}
+
+pub(crate) fn is_optimization_flag(flag: &str) -> bool {
+    flag.starts_with("-O") || flag.starts_with("/O")
 }
 
 /// Filtered `CFLAGS`/`CPPFLAGS` overrides for the jitterentropy build, restored on
@@ -1148,7 +1140,10 @@ impl crate::Builder for CcBuilder {
         if target_os() == "windows"
             && target_arch() == "aarch64"
             && target_is_msvc()
-            && get_crate_cc().is_none()
+            && crate::crate_tool_override("CC").is_none()
+            && !crate::cc_env_names("CC")
+                .iter()
+                .any(|key| env::var_os(key).is_some())
         {
             if let Some(clang_cl) = find_clang_cl() {
                 set_env_for_target("CC", clang_cl);
@@ -1435,6 +1430,68 @@ mod tests {
         }
     }
 
+    #[test]
+    fn test_cflags_accumulate_unless_explicitly_overridden() {
+        fn markers(tool: &cc::Tool) -> Vec<&str> {
+            tool.args()
+                .iter()
+                .filter_map(|arg| arg.to_str()?.strip_prefix("-DAWSLC_TEST_CFLAGS_"))
+                .collect()
+        }
+
+        let _lock = ENV_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(host) = host_triple() else {
+            return;
+        };
+        let out = tempfile::tempdir().unwrap();
+        let _host = EnvGuard::new("HOST", &host);
+        let _target = EnvGuard::new("TARGET", &host);
+        let _crate = EnvGuard::new("CARGO_PKG_NAME", "aws-lc-sys");
+        let _cppflags: Vec<_> = target_env_names("CPPFLAGS")
+            .iter()
+            .map(|name| EnvGuard::remove(name))
+            .collect();
+        let _prefixed: Vec<_> = ["CFLAGS", "HOST_CFLAGS", "TARGET_CFLAGS"]
+            .into_iter()
+            .flat_map(|name| target_env_names(&format!("AWS_LC_SYS_{name}")))
+            .map(|name| EnvGuard::remove(&name))
+            .collect();
+        let _base = EnvGuard::new("CFLAGS", "-DAWSLC_TEST_CFLAGS_BASE");
+        let _native = EnvGuard::new("HOST_CFLAGS", "-DAWSLC_TEST_CFLAGS_HOST");
+        let _cross = EnvGuard::new("TARGET_CFLAGS", "-DAWSLC_TEST_CFLAGS_TARGET");
+        let _normalized = EnvGuard::new(
+            &format!("CFLAGS_{}", host.replace(['-', '.'], "_")),
+            "-DAWSLC_TEST_CFLAGS_NORMALIZED",
+        );
+        let _raw = EnvGuard::new(&format!("CFLAGS_{host}"), "-DAWSLC_TEST_CFLAGS_RAW");
+        let compiler = || {
+            cc::Build::new()
+                .out_dir(out.path())
+                .opt_level(0)
+                .debug(false)
+                .try_get_compiler()
+        };
+
+        // Without an override, cc accumulates every variant it reads.
+        crate::export_crate_overrides();
+        let Ok(tool) = compiler() else {
+            return; // No native compiler available.
+        };
+        assert_eq!(markers(&tool), ["BASE", "HOST", "NORMALIZED", "RAW"]);
+
+        // An override replaces them all; the guards above restore the variants.
+        for (value, expected) in [
+            ("-DAWSLC_TEST_CFLAGS_OVERRIDE", &["OVERRIDE"][..]),
+            ("", &[]),
+        ] {
+            let _prefixed = EnvGuard::new("AWS_LC_SYS_CFLAGS", value);
+            crate::export_crate_overrides();
+            assert_eq!(markers(&compiler().unwrap()), expected);
+        }
+    }
+
     // Guards #1252, #1064 and #1328: user CFLAGS/CPPFLAGS optimization must not
     // reach the jitter compile. GNU-mode compilers only, since `__OPTIMIZE__` is
     // GNU/clang-only. The CPPFLAGS case explicitly removes every CFLAGS variant.
@@ -1547,8 +1604,8 @@ mod tests {
             EnvGuard::new("OPT_LEVEL", "0"),
             EnvGuard::new("DEBUG", "false"),
         ];
-        // Isolate both cc-rs and crate-specific compiler overrides. Guard CFLAGS
-        // too: prepare_builder can export it into the target-specific environment.
+        // Isolate both cc-rs and crate-specific compiler overrides and clear
+        // ambient CFLAGS so they cannot interfere with the compiler probes.
         for name in ["CC", "HOST_CC", "CXX", "HOST_CXX", "CFLAGS", "HOST_CFLAGS"] {
             for prefix in ["", "AWS_LC_SYS_"] {
                 let name = format!("{prefix}{name}");
@@ -1573,25 +1630,36 @@ mod tests {
         };
         let crate_cc = manifest_dir.path().join("cc");
         std::os::unix::fs::symlink(default_cc_path, &crate_cc).unwrap();
-        // Drop the override before restoring any inherited AWS_LC_SYS_CC.
-        let _crate_cc_guard = EnvGuard::new("AWS_LC_SYS_CC", &crate_cc);
-
-        let builder = CcBuilder::new(
-            manifest_dir.path().to_path_buf(),
-            temp_out.path().to_path_buf(),
-            None,
-            OutputLibType::Static,
-        );
-        let cc_build = builder.prepare_builder();
+        let _host_cc = EnvGuard::new("HOST_CC", "not-the-selected-compiler");
+        let _target_cc = EnvGuard::new(&format!("CC_{target_u}"), &crate_cc);
+        // A fresh build per case: cc versions differ in which env reads clones cache.
+        let compiler = || {
+            CcBuilder::new(
+                manifest_dir.path().to_path_buf(),
+                temp_out.path().to_path_buf(),
+                None,
+                OutputLibType::Static,
+            )
+            .prepare_builder()
+            .get_compiler()
+        };
         assert_eq!(
-            cc_build.get_compiler().path(),
+            compiler().path(),
             crate_cc,
-            "AWS_LC_SYS_CC must select the main library's compiler"
+            "the normalized target-specific compiler must beat HOST_CC"
+        );
+
+        let _raw_cc = EnvGuard::new(&format!("CC_{host}"), "not-the-selected-compiler");
+        let _crate_cc_guard = EnvGuard::new("AWS_LC_SYS_CC", &crate_cc);
+        assert_eq!(
+            compiler().path(),
+            crate_cc,
+            "the crate override must beat even the literal target spelling"
         );
     }
 
-    // cc 1.2.26 replaces only `-` in `target_envs`, while newer versions replace
-    // both `-` and `.`; a dotted triple pins that we cover both supported forms.
+    // Supported cc releases replace both `-` and `.` in `target_envs`; a dotted
+    // triple pins that we also cover the legacy dash-only spelling.
     #[test]
     fn test_cc_env_flags_names_match_cc_target_envs() {
         let _lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
