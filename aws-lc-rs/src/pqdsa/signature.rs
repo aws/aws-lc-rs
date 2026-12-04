@@ -267,11 +267,17 @@ impl PqdsaVerifier {
     ///
     /// With the `fips` feature, support depends on the selected AWS-LC FIPS module. The module
     /// bundled with `aws-lc-fips-sys` rejects non-empty contexts; a system-provided module may
-    /// support them.
+    /// support them. To find out before making a call, check
+    /// [`fips_version`](crate::fips_version): module version 4 rejects non-empty contexts, and
+    /// version 5 and later support them.
     ///
     /// # Errors
-    /// `error::Unspecified` if `context` is longer than [`MAX_SIGNATURE_CONTEXT_LEN`], or if
-    /// the signature is invalid.
+    /// `error::Unspecified` if `context` is longer than [`MAX_SIGNATURE_CONTEXT_LEN`], if the
+    /// linked AWS-LC library does not support a non-empty `context`, or if the signature is
+    /// invalid.
+    ///
+    /// An over-long or unsupported context is reported the same way as an invalid signature, so
+    /// an error does not by itself mean that the signature is invalid.
     //
     // # FIPS
     // Non-empty contexts are not approved by the bundled FIPS module, which rejects them.
