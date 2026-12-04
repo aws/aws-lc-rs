@@ -173,6 +173,23 @@ impl ConstPointer<'_, EVP_PKEY> {
         }
     }
 
+    #[cfg(aws_lc_has = "EVP_PKEY_get_private_seed")]
+    pub(crate) fn marshal_private_seed_to_buffer(
+        &self,
+        buffer: &mut [u8],
+    ) -> Result<usize, Unspecified> {
+        use crate::aws_lc::EVP_PKEY_get_private_seed;
+
+        let mut seed_len = buffer.len();
+        if 1 == unsafe {
+            EVP_PKEY_get_private_seed(self.as_const_ptr(), buffer.as_mut_ptr(), &mut seed_len)
+        } {
+            Ok(seed_len)
+        } else {
+            Err(Unspecified)
+        }
+    }
+
     #[allow(dead_code)]
     pub(crate) fn marshal_raw_public_key(&self) -> Result<Vec<u8>, Unspecified> {
         let mut size = 0;

@@ -29,6 +29,10 @@ macro_rules! mldsa_keygen_test {
             let seed_raw_private = key_pair_seed.private_key().as_raw_bytes()?;
             assert_eq!(secret.as_slice(), seed_raw_private.as_ref());
 
+            // Verify the seed is returned, and that a key pair built from the expanded key has none
+            assert_eq!(seed.as_slice(), key_pair_seed.seed()?.as_ref());
+            assert!(key_pair_secret.seed().is_err());
+
             Ok(())
         });
     };
