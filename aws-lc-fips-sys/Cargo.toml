@@ -75,7 +75,6 @@ default = ["fips"]
 [build-dependencies]
 cmake.workspace = true
 dunce.workspace = true
-fs_extra.workspace = true
 cc.workspace = true
 regex.workspace = true
 bindgen.workspace = true
