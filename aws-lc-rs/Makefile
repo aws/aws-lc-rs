@@ -2,7 +2,7 @@ include ../Makefile
 
 UNAME_S := $(shell uname -s)
 
-AWS_LC_RS_COV_EXTRA_FEATURES := unstable
+AWS_LC_RS_COV_EXTRA_FEATURES := unstable-x509
 
 export AWS_LC_RS_DISABLE_SLOW_TESTS := 1
 
@@ -52,9 +52,9 @@ test:
 	cargo test --release --all-targets --features bindgen,unstable
 	cargo test --release --all-targets --features fips,bindgen,unstable
 	cargo test --no-default-features --all-targets --features aws-lc-sys
-	cargo test --no-default-features --all-targets --features aws-lc-sys,unstable
+	cargo test --no-default-features --all-targets --features aws-lc-sys,unstable-x509
 	cargo test --no-default-features --all-targets --features fips
-	cargo test --no-default-features --all-targets --features fips,unstable
+	cargo test --no-default-features --all-targets --features fips,unstable-x509
 	cargo test --no-default-features --all-targets --features aws-lc-sys,ring-sig-verify
 	cargo test --no-default-features --all-targets --features aws-lc-sys,ring-io
 	cargo test --no-default-features --all-targets --features aws-lc-sys,alloc
@@ -63,14 +63,14 @@ msrv:
 	cargo msrv verify
 
 clippy:
-	cargo +nightly clippy --all-targets --features bindgen,fips,unstable -- -W clippy::all  -W clippy::pedantic
-	cargo +nightly clippy --all-targets --features unstable,dev-tests-only -- -W clippy::all -W clippy::pedantic
+	cargo +nightly clippy --all-targets --features bindgen,fips,unstable-x509 -- -W clippy::all  -W clippy::pedantic
+	cargo +nightly clippy --all-targets --features unstable-x509,dev-tests-only -- -W clippy::all -W clippy::pedantic
 
 clippy-fips-fix:
-	cargo +nightly clippy --all-targets --features bindgen,fips,unstable --fix --allow-dirty -- -W clippy::all  -W clippy::pedantic
+	cargo +nightly clippy --all-targets --features bindgen,fips,unstable-x509 --fix --allow-dirty -- -W clippy::all  -W clippy::pedantic
 
 clippy-fix:
-	cargo +nightly clippy --all-targets --features bindgen,unstable,dev-tests-only --fix --allow-dirty -- -W clippy::all  -W clippy::pedantic
+	cargo +nightly clippy --all-targets --features bindgen,unstable-x509,dev-tests-only --fix --allow-dirty -- -W clippy::all  -W clippy::pedantic
 
 ci: format clippy msrv test coverage api-diff-pub
 

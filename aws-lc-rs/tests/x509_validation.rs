@@ -1,8 +1,6 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
-#![cfg(feature = "unstable")]
-
 use aws_lc_rs::unstable::x509::certificate::KeyUsage;
 use aws_lc_rs::unstable::x509::verify::{
     AnchorId, Revocation, TrustStore, VerificationError, VerificationErrorKind as Failure,

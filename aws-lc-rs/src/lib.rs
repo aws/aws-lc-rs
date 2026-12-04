@@ -143,6 +143,11 @@
 //! used in production builds. The `rand::unsealed` module and `mut_fill` method are not part of the
 //! stable public API and may change without notice.
 //!
+//! #### unstable-x509
+//!
+//! Enables `unstable::x509` for certificate parsing, path validation, and PKCS#10 requests.
+//! This feature also enables `unstable`; enabling `unstable` alone does not include X.509.
+//!
 //! #### legacy-des
 //!
 //! Enables single DES and Triple DES as opt-in symmetric ciphers under the

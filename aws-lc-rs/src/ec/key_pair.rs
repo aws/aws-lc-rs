@@ -206,7 +206,7 @@ impl EcdsaKeyPair {
         PrivateKey(self)
     }
 
-    #[cfg(feature = "unstable")]
+    #[cfg(feature = "unstable-x509")]
     pub(crate) fn evp_pkey(&self) -> &LcPtr<EVP_PKEY> {
         &self.evp_pkey
     }

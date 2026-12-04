@@ -37,7 +37,7 @@ jobs:
           - --all-targets --features unstable,legacy-des
           - --all-targets --features legacy-des
           - --release --all-targets --features unstable
-          - --no-default-features --features non-fips,unstable
+          - --no-default-features --features non-fips,unstable-x509
           - --no-default-features --features non-fips,ring-io,unstable
           - --no-default-features --features non-fips,ring-sig-verify,unstable
           - --no-default-features --features non-fips,alloc,unstable
@@ -141,7 +141,7 @@ jobs:
           - --all-targets --features unstable
           - --all-targets --features bindgen,unstable
           - --release --all-targets --features unstable
-          - --no-default-features --features non-fips,unstable
+          - --no-default-features --features non-fips,unstable-x509
           - --no-default-features --features non-fips,ring-io,unstable
           - --no-default-features --features non-fips,ring-sig-verify,unstable
           - --no-default-features --features non-fips,alloc,unstable
@@ -182,9 +182,9 @@ jobs:
         run: cargo install cargo-llvm-cov
 
       - name: Run coverage
-        run: cargo llvm-cov -p aws-lc-rs --features unstable --no-fail-fast --ignore-filename-regex "aws-lc-(fips-)?sys/.*" --codecov --output-path ./codecov.json
+        run: cargo llvm-cov -p aws-lc-rs --features unstable-x509 --no-fail-fast --ignore-filename-regex "aws-lc-(fips-)?sys/.*" --codecov --output-path ./codecov.json
       - name: Run FIPS coverage
-        run: cargo llvm-cov -p aws-lc-rs --features unstable,fips --no-fail-fast --ignore-filename-regex "aws-lc-(fips-)?sys/.*" --codecov --output-path ./codecov-fips.json
+        run: cargo llvm-cov -p aws-lc-rs --features unstable-x509,fips --no-fail-fast --ignore-filename-regex "aws-lc-(fips-)?sys/.*" --codecov --output-path ./codecov-fips.json
       - name: Upload coverage reports to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:

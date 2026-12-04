@@ -193,7 +193,7 @@ mod tests {
             format!("{pem}-----BEGIN CERTIFICATE-----"),
             pem.replace("END CERTIFICATE", "END X509 CERTIFICATE"),
             pem.replace("-----\n", "-----\x0b\n"),
-            pem.replace("\n", "\r"),
+            pem.replace('\n', "\r"),
             pem.replace("-----\n", "-----\n!"),
             format!("{pem}-----BEGIN CERTIFICATE-----\nAA=Z\n-----END CERTIFICATE-----"),
             format!("{pem}-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----"),

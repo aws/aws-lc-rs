@@ -235,7 +235,7 @@ create_pointer!(EVP_AEAD_CTX, EVP_AEAD_CTX_free);
 create_pointer!(EVP_CIPHER_CTX, EVP_CIPHER_CTX_free);
 create_pointer!(CMAC_CTX, CMAC_CTX_free);
 
-#[cfg(feature = "unstable")]
+#[cfg(feature = "unstable-x509")]
 mod x509 {
     use super::Pointer;
     use crate::aws_lc::{
