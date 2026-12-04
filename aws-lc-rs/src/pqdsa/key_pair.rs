@@ -6,13 +6,16 @@ use crate::aws_lc::{
 };
 use crate::encoding::{AsDer, AsRawBytes, Pkcs8V1Der, PqdsaPrivateKeyRaw};
 use crate::error::{KeyRejected, Unspecified};
-use crate::evp_pkey::No_EVP_PKEY_CTX_consumer;
 use crate::pkcs8;
 use crate::pkcs8::{Document, Version};
+#[cfg(feature = "unstable")]
+use crate::pqdsa::signature::PqdsaVerifier;
 use crate::pqdsa::signature::{PqdsaSigningAlgorithm, PublicKey};
-use crate::pqdsa::validate_pqdsa_evp_key;
+use crate::pqdsa::{signature_context_consumer, validate_pqdsa_evp_key};
 use crate::ptr::LcPtr;
 use crate::signature::KeyPair;
+#[cfg(feature = "unstable")]
+use crate::signature::MAX_SIGNATURE_CONTEXT_LEN;
 use core::fmt::{Debug, Formatter};
 use std::ffi::c_int;
 
@@ -232,17 +235,96 @@ impl PqdsaKeyPair {
     /// slice provided, which must be at least [`PqdsaSigningAlgorithm::signature_len`] bytes
     /// long. It returns the length of the signature on success.
     ///
+    /// This signs with an empty context string. See `Self::sign_with_context`, available with
+    /// the `unstable` feature, to supply one.
+    ///
     /// # Errors
     /// Returns `Unspecified` if `signature` is too small or if signing fails.
     //
     // # FIPS
     // Approved for all supported algorithms: ML-DSA-44, ML-DSA-65, ML-DSA-87.
     pub fn sign(&self, msg: &[u8], signature: &mut [u8]) -> Result<usize, Unspecified> {
+        self.sign_context(msg, b"", signature)
+    }
+
+    /// Uses this key to sign the message provided, with a domain-separation context string.
+    ///
+    /// `context` is an octet string of at most
+    /// [`MAX_SIGNATURE_CONTEXT_LEN`](crate::signature::MAX_SIGNATURE_CONTEXT_LEN) bytes. For
+    /// ML-DSA it is the `ctx` input to `ML-DSA.Sign` (FIPS 204 section 5.2). An empty context
+    /// is equivalent to calling [`Self::sign`].
+    ///
+    /// Verify the signature with
+    /// [`PqdsaVerifier::verify_with_context`](crate::signature::PqdsaVerifier::verify_with_context),
+    /// using the same context.
+    ///
+    /// With the `fips` feature, support depends on the selected AWS-LC FIPS module. The module
+    /// bundled with `aws-lc-fips-sys` rejects non-empty contexts; a system-provided module may
+    /// support them. To find out before making a call, check
+    /// [`fips_version`](crate::fips_version): module version 4 rejects non-empty contexts, and
+    /// version 5 and later support them.
+    ///
+    /// ```
+    /// # #[cfg(not(feature = "fips"))]
+    /// # fn main() -> Result<(), aws_lc_rs::error::Unspecified> {
+    /// use aws_lc_rs::signature::{PqdsaKeyPair, PqdsaVerifier, ML_DSA_65_SIGNING};
+    ///
+    /// const CONTEXT: &[u8] = b"example protocol v1";
+    ///
+    /// let key_pair = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING)?;
+    /// let mut signature = vec![0; key_pair.algorithm().signature_len()];
+    /// let signature_len = key_pair.sign_with_context(b"message", CONTEXT, &mut signature)?;
+    /// signature.truncate(signature_len);
+    ///
+    /// let verifier = PqdsaVerifier::from(&key_pair);
+    /// verifier.verify_with_context(b"message", CONTEXT, &signature)?;
+    /// # Ok(())
+    /// # }
+    /// # // The bundled FIPS module does not support non-empty contexts.
+    /// # #[cfg(feature = "fips")]
+    /// # fn main() {}
+    /// ```
+    ///
+    /// # Errors
+    /// Returns `Unspecified` if `context` is longer than
+    /// [`MAX_SIGNATURE_CONTEXT_LEN`](crate::signature::MAX_SIGNATURE_CONTEXT_LEN), if the
+    /// linked AWS-LC library does not support a non-empty `context`, if `signature` is too
+    /// small, or if signing fails.
+    //
+    // # FIPS
+    // Non-empty contexts are not approved by the bundled FIPS module, which rejects them.
+    #[cfg(feature = "unstable")]
+    pub fn sign_with_context(
+        &self,
+        msg: &[u8],
+        context: &[u8],
+        signature: &mut [u8],
+    ) -> Result<usize, Unspecified> {
+        if context.len() > MAX_SIGNATURE_CONTEXT_LEN {
+            return Err(Unspecified);
+        }
+        self.sign_context(msg, context, signature)
+    }
+
+    /// Shared implementation of [`Self::sign`] and [`Self::sign_with_context`].
+    fn sign_context(
+        &self,
+        msg: &[u8],
+        context: &[u8],
+        signature: &mut [u8],
+    ) -> Result<usize, Unspecified> {
         let sig_length = self.algorithm.signature_len();
         if signature.len() < sig_length {
             return Err(Unspecified);
         }
-        let sig_bytes = self.evp_pkey.sign(msg, None, No_EVP_PKEY_CTX_consumer)?;
+        let sig_bytes = self
+            .evp_pkey
+            .sign(msg, None, Some(signature_context_consumer(context)))?;
+        // Signatures have a fixed length for every supported algorithm. Return an error,
+        // rather than let `copy_from_slice` panic, if that ever fails to hold.
+        if sig_bytes.len() != sig_length {
+            return Err(Unspecified);
+        }
         signature[0..sig_length].copy_from_slice(&sig_bytes);
         Ok(sig_length)
     }
@@ -263,6 +345,20 @@ impl PqdsaKeyPair {
 unsafe impl Send for PqdsaKeyPair {}
 
 unsafe impl Sync for PqdsaKeyPair {}
+
+#[cfg(feature = "unstable")]
+impl From<&PqdsaKeyPair> for PqdsaVerifier {
+    /// Builds a verifier for the public key of `key_pair`, without encoding and re-parsing it.
+    ///
+    /// The verifier shares the key pair's underlying key, so the private key is not freed
+    /// until both the key pair and the verifier have been dropped.
+    fn from(key_pair: &PqdsaKeyPair) -> Self {
+        PqdsaVerifier::from_evp_pkey(
+            key_pair.evp_pkey.clone(),
+            key_pair.algorithm.verification_algorithm(),
+        )
+    }
+}
 
 pub(crate) fn evp_key_pqdsa_generate(nid: c_int) -> Result<LcPtr<EVP_PKEY>, Unspecified> {
     let params_fn = |ctx| {
