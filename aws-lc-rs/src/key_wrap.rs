@@ -34,13 +34,13 @@
 
 use crate::aws_lc::{
     AES_set_decrypt_key, AES_set_encrypt_key, AES_unwrap_key, AES_unwrap_key_padded, AES_wrap_key,
-    AES_wrap_key_padded, AES_KEY,
+    AES_wrap_key_padded, OPENSSL_cleanse, AES_KEY,
 };
 use crate::error::Unspecified;
 use crate::fips::indicator_check;
 use crate::sealed::Sealed;
 use core::fmt::Debug;
-use core::mem::MaybeUninit;
+use core::mem::{size_of, MaybeUninit};
 use core::ptr::null;
 use zeroize::Zeroize;
 
@@ -198,6 +198,37 @@ impl<Cipher: BlockCipher> KeyEncryptionKey<Cipher> {
 
 impl<Cipher: BlockCipher> Sealed for KeyEncryptionKey<Cipher> {}
 
+/// Storage for an AES key schedule that is expanded and used in place, and wiped when dropped,
+/// including when unwinding.
+///
+/// The schedule is accessed only through a pointer and is never read as an `AES_KEY` value: AWS-LC
+/// writes only the round keys that the key size needs, so the rest of the storage stays
+/// uninitialized.
+struct ScratchAesKey(MaybeUninit<AES_KEY>);
+
+impl ScratchAesKey {
+    #[inline]
+    fn new() -> Self {
+        Self(MaybeUninit::uninit())
+    }
+
+    #[inline]
+    fn as_ptr(&self) -> *const AES_KEY {
+        self.0.as_ptr()
+    }
+
+    #[inline]
+    fn as_mut_ptr(&mut self) -> *mut AES_KEY {
+        self.0.as_mut_ptr()
+    }
+}
+
+impl Drop for ScratchAesKey {
+    fn drop(&mut self) {
+        unsafe { OPENSSL_cleanse(self.as_mut_ptr().cast(), size_of::<AES_KEY>()) };
+    }
+}
+
 impl KeyWrap for KeyEncryptionKey<AesBlockCipher> {
     /// Performs the key wrap encryption algorithm using `KeyEncryptionKey`'s configured block cipher.
     /// It wraps `plaintext` and writes the corresponding ciphertext to `output`.
@@ -218,7 +249,7 @@ impl KeyWrap for KeyEncryptionKey<AesBlockCipher> {
             return Err(Unspecified);
         }
 
-        let mut aes_key = MaybeUninit::<AES_KEY>::uninit();
+        let mut aes_key = ScratchAesKey::new();
 
         let key_bits: u32 = (self.key.len() * 8).try_into().map_err(|_| Unspecified)?;
 
@@ -226,15 +257,13 @@ impl KeyWrap for KeyEncryptionKey<AesBlockCipher> {
             return Err(Unspecified);
         }
 
-        let aes_key = unsafe { aes_key.assume_init() };
-
         // AWS-LC validates the following:
         // * in_len <= INT_MAX - 8
         // * in_len >= 16
         // * in_len % 8 == 0
         let out_len = indicator_check!(unsafe {
             AES_wrap_key(
-                &aes_key,
+                aes_key.as_ptr(),
                 null(),
                 output.as_mut_ptr(),
                 plaintext.as_ptr(),
@@ -272,7 +301,7 @@ impl KeyWrap for KeyEncryptionKey<AesBlockCipher> {
             return Err(Unspecified);
         }
 
-        let mut aes_key = MaybeUninit::<AES_KEY>::uninit();
+        let mut aes_key = ScratchAesKey::new();
 
         if 0 != unsafe {
             AES_set_decrypt_key(
@@ -284,15 +313,13 @@ impl KeyWrap for KeyEncryptionKey<AesBlockCipher> {
             return Err(Unspecified);
         }
 
-        let aes_key = unsafe { aes_key.assume_init() };
-
         // AWS-LC validates the following:
         // * in_len <= INT_MAX
         // * in_len >= 24
         // * in_len % 8 == 0
         let out_len = indicator_check!(unsafe {
             AES_unwrap_key(
-                &aes_key,
+                aes_key.as_ptr(),
                 null(),
                 output.as_mut_ptr(),
                 ciphertext.as_ptr(),
@@ -327,15 +354,13 @@ impl KeyWrapPadded for KeyEncryptionKey<AesBlockCipher> {
         plaintext: &[u8],
         output: &'output mut [u8],
     ) -> Result<&'output mut [u8], Unspecified> {
-        let mut aes_key = MaybeUninit::<AES_KEY>::uninit();
+        let mut aes_key = ScratchAesKey::new();
 
         let key_bits: u32 = (self.key.len() * 8).try_into().map_err(|_| Unspecified)?;
 
         if 0 != unsafe { AES_set_encrypt_key(self.key.as_ptr(), key_bits, aes_key.as_mut_ptr()) } {
             return Err(Unspecified);
         }
-
-        let aes_key = unsafe { aes_key.assume_init() };
 
         let mut out_len: usize = 0;
 
@@ -345,7 +370,7 @@ impl KeyWrapPadded for KeyEncryptionKey<AesBlockCipher> {
         // * max_out >= required_padding + 8
         if 1 != indicator_check!(unsafe {
             AES_wrap_key_padded(
-                &aes_key,
+                aes_key.as_ptr(),
                 output.as_mut_ptr(),
                 &mut out_len,
                 output.len(),
@@ -373,7 +398,7 @@ impl KeyWrapPadded for KeyEncryptionKey<AesBlockCipher> {
         ciphertext: &[u8],
         output: &'output mut [u8],
     ) -> Result<&'output mut [u8], Unspecified> {
-        let mut aes_key = MaybeUninit::<AES_KEY>::uninit();
+        let mut aes_key = ScratchAesKey::new();
 
         if 0 != unsafe {
             AES_set_decrypt_key(
@@ -385,8 +410,6 @@ impl KeyWrapPadded for KeyEncryptionKey<AesBlockCipher> {
             return Err(Unspecified);
         }
 
-        let aes_key = unsafe { aes_key.assume_init() };
-
         let mut out_len: usize = 0;
 
         // AWS-LC validates the following:
@@ -394,7 +417,7 @@ impl KeyWrapPadded for KeyEncryptionKey<AesBlockCipher> {
         // * max_out >= in_len - 8
         if 1 != indicator_check!(unsafe {
             AES_unwrap_key_padded(
-                &aes_key,
+                aes_key.as_ptr(),
                 output.as_mut_ptr(),
                 &mut out_len,
                 output.len(),
