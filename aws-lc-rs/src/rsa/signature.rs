@@ -1,9 +1,9 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
-use std::ffi::c_int;
-use std::fmt::{self, Debug, Formatter};
-use std::ops::RangeInclusive;
+use core::ffi::c_int;
+use core::fmt::{self, Debug, Formatter};
+use core::ops::RangeInclusive;
 
 use crate::aws_lc::{
     EVP_PKEY_CTX_set_rsa_mgf1_md, EVP_PKEY_CTX_set_rsa_padding, EVP_PKEY_CTX_set_rsa_pss_saltlen,

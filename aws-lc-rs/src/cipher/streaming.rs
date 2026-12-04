@@ -12,7 +12,7 @@ use crate::cipher::{
 use crate::error::Unspecified;
 use crate::fips::indicator_check;
 use crate::ptr::LcPtr;
-use std::ptr::{null, null_mut};
+use core::ptr::{null, null_mut};
 
 use super::ConstPointer;
 

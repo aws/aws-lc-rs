@@ -22,7 +22,7 @@ use crate::pkcs8::Version;
 use crate::ptr::{ConstPointer, LcPtr};
 use crate::{cbs, digest};
 use core::ffi::c_int;
-use std::ptr::{null, null_mut};
+use core::ptr::{null, null_mut};
 use zeroize::Zeroizing;
 
 impl PartialEq<Self> for LcPtr<EVP_PKEY> {
