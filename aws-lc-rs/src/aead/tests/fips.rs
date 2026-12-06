@@ -206,6 +206,21 @@ macro_rules! tls_nonce_api {
 
             let key = TlsRecordOpeningKey::new($alg, $proto, $key).unwrap();
 
+            let (ciphertext, tag) = in_out.split_at(TEST_MESSAGE.len());
+            let mut out_plaintext = vec![0u8; ciphertext.len()];
+            assert_fips_status_indicator!(
+                key.open_separate_gather(
+                    Nonce::from(&TEST_NONCE_96_BIT),
+                    Aad::empty(),
+                    ciphertext,
+                    tag,
+                    &mut out_plaintext,
+                ),
+                FipsServiceStatus::Approved
+            )
+            .unwrap();
+            assert_eq!(out_plaintext, TEST_MESSAGE);
+
             let in_out = assert_fips_status_indicator!(
                 key.open_in_place(Nonce::from(&TEST_NONCE_96_BIT), Aad::empty(), &mut in_out),
                 FipsServiceStatus::Approved

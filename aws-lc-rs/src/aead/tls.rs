@@ -342,6 +342,41 @@ impl TlsRecordOpeningKey {
             .open_within(nonce, aad.as_ref(), in_out, ciphertext_and_tag)
     }
 
+    /// Authenticates and decrypts ("opens") `in_ciphertext` into the separate
+    /// `out_plaintext` buffer, leaving `in_ciphertext` untouched.
+    ///
+    /// This is the out-of-place counterpart to [`Self::open_in_place`], and the opening
+    /// counterpart to [`TlsRecordSealingKey::seal_out_of_place_scatter`].
+    ///
+    /// `aad` is the additional authenticated data (AAD), if any.
+    ///
+    /// On input, `in_ciphertext` must be the ciphertext. The tag must be provided in
+    /// `in_tag`.
+    ///
+    /// The `out_plaintext` length must match the provided `in_ciphertext`.
+    ///
+    /// # Errors
+    /// `error::Unspecified` when ciphertext is invalid. In this case, `out_plaintext` may
+    /// have been overwritten in an unspecified way. A length mismatch between
+    /// `in_ciphertext` and `out_plaintext` is rejected before the AEAD runs, leaving
+    /// `out_plaintext` untouched.
+    #[inline]
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn open_separate_gather<A>(
+        &self,
+        nonce: Nonce,
+        aad: Aad<A>,
+        in_ciphertext: &[u8],
+        in_tag: &[u8],
+        out_plaintext: &mut [u8],
+    ) -> Result<(), Unspecified>
+    where
+        A: AsRef<[u8]>,
+    {
+        self.key
+            .open_separate_gather(&nonce, aad.as_ref(), in_ciphertext, in_tag, out_plaintext)
+    }
+
     /// The key's AEAD algorithm.
     #[inline]
     #[must_use]
