@@ -97,14 +97,14 @@ const ALLOWED_X509_FUNCTIONS: &[&str] = &[
     ),
     concat!(
         "X509_(check_issued|free|get0_(notAfter|notBefore|pubkey|signature|tbs_sigalg)",
-        "|get_(ext|ext_count|extension_flags|key_usage|pathlen|signature_nid)|verify_cert)",
+        "|get_(ext|ext_count|extension_flags|pathlen|signature_nid)|verify_cert)",
     ),
     "d2i_X509(_REQ)?",
     "i2d_X509_REQ",
 ];
 
 const ALLOWED_X509_CONSTANTS: &[&str] = &[
-    "EXFLAG_(BCONS|CA|INVALID|KUSAGE|SI)",
+    "EXFLAG_(BCONS|CA|INVALID|SI)",
     "GEN_(DNS|EMAIL|IPADD|URI)",
     "V_ASN1_(IA5STRING|NULL|OCTET_STRING|PRINTABLESTRING|UNDEF|UTF8STRING)",
     "X509_CHECK_FLAG_(NEVER_CHECK_SUBJECT|NO_WILDCARDS)",
@@ -124,7 +124,6 @@ const ALLOWED_X509_CONSTANTS: &[&str] = &[
     ),
     "X509_V_FLAG_(CHECK_SS_SIGNATURE|NO_ALT_CHAINS|PARTIAL_CHAIN|POLICY_CHECK|TRUSTED_FIRST)",
     "X509_V_(OK|UNABLE_TO_GET_CERTS_PUBLIC_KEY)",
-    "X509v3_KU_(DIGITAL_SIGNATURE|KEY_CERT_SIGN)",
 ];
 
 // Excluded from universal bindings: platform-dependent parameter types or

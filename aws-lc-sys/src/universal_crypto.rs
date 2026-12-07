@@ -3362,12 +3362,9 @@ pub const RSA_R_BLOCK_TYPE_IS_NOT_02: i32 = 148;
 pub const RSA_R_MISMATCHED_SIGNATURE: i32 = 248;
 pub const RSA_F_RSA_OSSL_PRIVATE_ENCRYPT: i32 = 0;
 pub const EXFLAG_BCONS: i32 = 1;
-pub const EXFLAG_KUSAGE: i32 = 2;
 pub const EXFLAG_CA: i32 = 16;
 pub const EXFLAG_SI: i32 = 32;
 pub const EXFLAG_INVALID: i32 = 128;
-pub const X509v3_KU_DIGITAL_SIGNATURE: i32 = 128;
-pub const X509v3_KU_KEY_CERT_SIGN: i32 = 4;
 pub const GEN_EMAIL: i32 = 1;
 pub const GEN_DNS: i32 = 2;
 pub const GEN_URI: i32 = 6;
@@ -13385,10 +13382,6 @@ extern "C" {
 extern "C" {
     #[link_name = "aws_lc_0_48_0_X509_get_pathlen"]
     pub fn X509_get_pathlen(x509: *mut X509) -> ::std::os::raw::c_long;
-}
-extern "C" {
-    #[link_name = "aws_lc_0_48_0_X509_get_key_usage"]
-    pub fn X509_get_key_usage(x509: *mut X509) -> u32;
 }
 #[repr(C)]
 #[derive(Debug)]
