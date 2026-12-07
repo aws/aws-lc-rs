@@ -199,6 +199,16 @@ class Generator:
                 issuer="root-ecdsa", pathlen=0)
         self.leaf("server-ecdsa", key="ec-named", issuer="intermediate-ecdsa")
 
+        # Unrelated roots that cannot be registered as trust anchors. Keep new
+        # fixtures at the end: serial numbers follow the order of generation.
+        self.ca("root-email-constrained", "/CN=Verification Email Constrained Root", "other-root",
+                extra="nameConstraints = critical,permitted;email:.example.test\n")
+        self.ca("root-pathlen-large", "/CN=Verification Large Path Length Root", "other-root",
+                pathlen=256)
+        self.certificate("root-malformed-constraints", "/CN=Verification Malformed Root",
+                         "other-root", "basicConstraints = critical,DER:30:00:00\n",
+                         CA_FROM, CA_TO)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

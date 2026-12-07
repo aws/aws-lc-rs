@@ -74,6 +74,12 @@ fn parse_and_preflight(cert: &Certificate) -> Result<LcPtr<lc::X509>, Failure> {
     Ok(native)
 }
 
+// Registration applies the checks that verification repeats on every anchor
+// before path building, so a snapshot never holds an anchor that fails them.
+pub(super) fn preflight(cert: &Certificate) -> Result<(), Failure> {
+    parse_and_preflight(cert).map(|_| ())
+}
+
 pub(super) fn verify(
     anchors: &[Anchor],
     leaf: &Certificate,

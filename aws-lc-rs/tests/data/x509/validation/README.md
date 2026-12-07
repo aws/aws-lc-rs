@@ -6,6 +6,8 @@ The main path is `server` (or `client`) -> `intermediate` -> `root`. `intermedia
 
 The `*-unknown-critical` variants add the unknown extension OID `1.3.6.1.4.1.32473.2`. `server-key-encipherment` retains the server SAN and EKU but permits only key encipherment. `server-ecdsa` -> `intermediate-ecdsa` -> `root-ecdsa` uses ECDSA with SHA-256 at every depth, including the root's self-signature.
 
+`root-email-constrained` (an `rfc822Name` name constraint), `root-pathlen-large` (a path length constraint of 256) and `root-malformed-constraints` (trailing data in Basic Constraints) are unrelated to the other paths. They parse as certificates but cannot be registered as trust anchors.
+
 ## Regeneration
 
 Use `uv` and OpenSSL 3.5 or later. From the repository root:

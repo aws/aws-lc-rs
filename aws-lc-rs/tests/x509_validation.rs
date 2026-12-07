@@ -517,6 +517,44 @@ fn rejects_weak_rsa_keys_and_sha1_signatures_at_every_depth() {
 }
 
 #[test]
+fn registration_rejects_anchors_that_verification_cannot_process() {
+    let root = cert!("root");
+    let client = cert!("client");
+    let intermediate = cert!("intermediate");
+    let unsupported = cert!("root-email-constrained");
+    let tls_client = policy(Purpose::TlsClient);
+    let mut builder = TrustStore::builder();
+    let id = builder.add_anchor(&root).unwrap();
+    for (anchor, kind) in [
+        (
+            &cert!("root-malformed-constraints"),
+            ErrorKind::MalformedInput,
+        ),
+        (&unsupported, ErrorKind::InvalidParameter),
+        (&cert!("root-pathlen-large"), ErrorKind::LimitExceeded),
+    ] {
+        assert_eq!(builder.add_anchor(anchor).unwrap_err().kind(), kind);
+    }
+
+    // A rejected registration leaves the builder and its snapshot usable.
+    let store = builder.build();
+    let path = store
+        .verify(&client, from_ref(&intermediate), &tls_client, check_time())
+        .unwrap();
+    assert_path(&path, &id, &[&client, &intermediate, &root]);
+
+    // Verification applies the same checks to issuer candidates it never selects.
+    let candidates = [intermediate, unsupported];
+    let error = store
+        .verify(&client, &candidates, &tls_client, check_time())
+        .unwrap_err();
+    assert_eq!(
+        (error.kind(), error.depth()),
+        (Failure::NameConstraintViolation, None)
+    );
+}
+
+#[test]
 fn rejects_unsupported_public_key_parameters_and_signature_algorithms() {
     let (store, _) = single_anchor(&cert!("root"));
     let intermediates = [cert!("intermediate")];

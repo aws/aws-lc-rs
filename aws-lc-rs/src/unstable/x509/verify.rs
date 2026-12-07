@@ -7,13 +7,14 @@
 //! the intended use, and the verification time. There is no system trust, issuer
 //! fetching, revocation checking, or implicit use of the current time.
 //!
-//! Before path building, the verifier checks the native extension cache,
-//! Basic Constraints, and supported name constraint forms on all input
-//! certificates, including candidates and anchors that may not be selected.
-//! An irrelevant malformed or unsupported input can therefore fail verification.
-//! AWS-LC then selects and validates one path. Additional policy checks apply
-//! to the selected path, including the trust anchor. Failure does not trigger
-//! a search for an alternative.
+//! Registering an anchor checks its native extension cache, Basic Constraints,
+//! and supported name constraint forms, so a snapshot never contains an anchor
+//! that fails them. Before path building, the verifier applies the same checks
+//! to the target and to every issuer candidate, including candidates that may
+//! not be selected. An irrelevant malformed or unsupported candidate can
+//! therefore fail verification. AWS-LC then selects and validates one path.
+//! Additional policy checks apply to the selected path, including the trust
+//! anchor. Failure does not trigger a search for an alternative.
 //!
 //! Path verification is not session authentication and does not prove that a
 //! peer possesses the leaf's private key. Callers must bind the result to the
@@ -100,17 +101,24 @@ impl TrustStoreBuilder {
     /// Registers a candidate trust anchor and returns its snapshot-local ID.
     ///
     /// Adding a certificate is an explicit trust decision, not a validity
-    /// check. The selected anchor must still meet the verification policy,
-    /// including its CA constraints, validity, and algorithm requirements.
-    /// An anchor must be self-signed unless the caller explicitly enables
+    /// check. Registration rejects only a certificate that no verification
+    /// could use: one whose extensions cannot be decoded, or whose name
+    /// constraints or path length constraint are unsupported. The selected
+    /// anchor must still meet the verification policy, including its CA
+    /// constraints, validity, and algorithm requirements. An anchor must be
+    /// self-signed unless the caller explicitly enables
     /// [`VerificationPolicy::with_partial_chain`]. The target cannot be its
     /// own trust anchor.
     ///
     /// # Errors
     ///
-    /// Returns [`ErrorKind::DuplicateAnchor`] if the same DER is already
-    /// registered, or [`ErrorKind::LimitExceeded`] on exceeding 256 anchors,
-    /// 64 KiB of DER per certificate, or 4 MiB of anchor DER in total.
+    /// Returns [`ErrorKind::MalformedInput`] for an extension that cannot be
+    /// decoded, [`ErrorKind::InvalidParameter`] for name constraints that
+    /// verification does not support (see [`VerificationPolicy`]),
+    /// [`ErrorKind::DuplicateAnchor`] if the same DER is already registered,
+    /// or [`ErrorKind::LimitExceeded`] on exceeding 256 anchors, 64 KiB of DER
+    /// per certificate, 4 MiB of anchor DER in total, or a `pathLenConstraint`
+    /// above 255. A rejected certificate is not registered.
     pub fn add_anchor(&mut self, certificate: impl Borrow<Certificate>) -> Result<AnchorId, Error> {
         let cert = certificate.borrow();
         let der = cert.as_der();
@@ -130,6 +138,16 @@ impl TrustStoreBuilder {
         if self.anchors.len() == MAX_ANCHORS || total_bytes > MAX_ANCHOR_BYTES {
             return Err(ErrorKind::LimitExceeded.into());
         }
+        // Verification repeats these checks on every anchor in the snapshot,
+        // selected or not. Report a failure to the caller registering the
+        // certificate, not to every later verification.
+        let _scope = ErrorScope::new();
+        native::preflight(cert).map_err(|kind| match kind {
+            VerificationErrorKind::InvalidCertificate => ErrorKind::MalformedInput,
+            VerificationErrorKind::NameConstraintViolation => ErrorKind::InvalidParameter,
+            VerificationErrorKind::LimitExceeded => ErrorKind::LimitExceeded,
+            _ => ErrorKind::BackendFailure,
+        })?;
         let id = AnchorId(Arc::new(()));
         self.anchors.push(Anchor {
             id: id.clone(),
