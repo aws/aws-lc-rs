@@ -445,3 +445,39 @@ impl<Cipher: BlockCipher> Debug for KeyEncryptionKey<Cipher> {
             .finish_non_exhaustive()
     }
 }
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    /// Longest plaintext the proof covers. `AES_wrap_key` accepts 16 and 24 bytes and rejects
+    /// every other length up to this, and `wrap` checks `output` the same way at every length.
+    const MAX_PLAINTEXT_LEN: usize = 24;
+
+    /// Longest output the proof covers: room for the longest wrapped key.
+    const MAX_OUTPUT_LEN: usize = MAX_PLAINTEXT_LEN + 8;
+
+    /// `AES_wrap_key` is not told how long `output` is, so the length check in `wrap` is all
+    /// that keeps it from writing past the end. For every plaintext and output length up to the
+    /// bounds above, this checks that it never does, and that a successful call returns
+    /// `plaintext.len() + 8` bytes.
+    ///
+    /// Each buffer is its own allocation of exactly its length. Kani checks bounds per
+    /// allocation, so a slice of a larger array would hide an overrun that stays inside the
+    /// array. The buffers' contents do not matter, since only the models read them.
+    #[kani::proof]
+    #[kani::use_stub_set(crate::kani_stubs::aws_lc)]
+    #[kani::unwind(34)]
+    fn wrap_writes_within_output() {
+        let key: [u8; 32] = kani::any();
+        let cipher = if kani::any() { &AES_128 } else { &AES_256 };
+        let kek = AesKek::new(cipher, &key[..cipher.key_len()]).unwrap();
+
+        let plaintext = vec![0u8; kani::any_where(|len| *len <= MAX_PLAINTEXT_LEN)];
+        let mut output = vec![0u8; kani::any_where(|len| *len <= MAX_OUTPUT_LEN)];
+
+        if let Ok(wrapped) = kek.wrap(&plaintext, &mut output) {
+            assert_eq!(wrapped.len(), plaintext.len() + 8);
+        }
+    }
+}

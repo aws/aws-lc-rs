@@ -123,6 +123,53 @@ impl NonceSequence for Counter32 {
     }
 }
 
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    /// A `Counter32` in any state, including those only reached after many calls to `advance`.
+    fn any_counter32() -> Counter32 {
+        Counter32 {
+            limit: kani::any(),
+            generated: kani::any(),
+            identifier: kani::any(),
+            counter: kani::any(),
+        }
+    }
+
+    /// One call to `advance` from any state. Because the starting state is unconstrained, this
+    /// is an inductive step: it holds for every call in a sequence of any length.
+    ///
+    /// A sequence therefore yields exactly `limit` nonces and then fails on every later call,
+    /// since a failed call never lowers `generated`. No two of those nonces are equal: each
+    /// holds the next value of `counter`, which takes 2^32 calls to repeat, and `limit` is less
+    /// than that.
+    #[kani::proof]
+    fn advance_step() {
+        let mut seq = any_counter32();
+        let (limit, generated, identifier, counter) =
+            (seq.limit, seq.generated, seq.identifier, seq.counter);
+
+        match seq.advance() {
+            Ok(nonce) => {
+                assert!(generated < limit);
+                let nonce: &[u8; NONCE_LEN] = nonce.as_ref();
+                assert_eq!(nonce[..8], identifier);
+                assert_eq!(nonce[8..], counter.to_be_bytes());
+                assert_eq!(seq.generated, generated + 1);
+                assert_eq!(seq.counter, counter.wrapping_add(1));
+            }
+            Err(Unspecified) => {
+                assert!(generated >= limit);
+                assert!(seq.generated >= generated);
+                assert_eq!(seq.counter, counter);
+            }
+        }
+        assert_eq!(seq.limit, limit);
+        assert_eq!(seq.identifier, identifier);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::aead::nonce_sequence::Counter32Builder;

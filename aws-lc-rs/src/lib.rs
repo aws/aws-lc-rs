@@ -278,6 +278,8 @@ mod evp_pkey;
 mod fips;
 mod hex;
 pub mod iv;
+#[cfg(kani)]
+mod kani_stubs;
 pub mod kdf;
 #[allow(clippy::module_name_repetitions)]
 pub mod kem;

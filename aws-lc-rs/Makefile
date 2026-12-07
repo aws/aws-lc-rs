@@ -62,6 +62,9 @@ test:
 msrv:
 	cargo msrv verify
 
+kani:
+	../scripts/ci/run_kani.sh
+
 clippy:
 	cargo +nightly clippy --all-targets --features bindgen,fips,unstable -- -W clippy::all  -W clippy::pedantic
 	cargo +nightly clippy --all-targets --features unstable,dev-tests-only -- -W clippy::all -W clippy::pedantic
@@ -77,4 +80,4 @@ ci: format clippy msrv test coverage api-diff-pub
 readme:
 	cargo readme | tee README.md
 
-.PHONY: asan asan-fips asan-release msan msan-release tsan tsan-release tsan-fips ci clippy coverage coverage-fips test msrv clippy clippy-fix
+.PHONY: asan asan-fips asan-release msan msan-release tsan tsan-release tsan-fips ci clippy coverage coverage-fips test msrv kani clippy clippy-fix

@@ -395,6 +395,29 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  kani:
+    if: github.repository_owner == 'aws'
+    name: Kani proofs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Each Kani release pins its own nightly toolchain and CBMC version.
+      # Rerun the proofs and recheck this job's time budget before updating this pin.
+      KANI_VERSION: 0.68.0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: 'recursive'
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier --version "${KANI_VERSION}"
+          cargo kani setup
+      - name: Run Kani proofs
+        run: bash scripts/ci/run_kani.sh
+
   gnu-stack-check:
     if: github.repository_owner == 'aws'
     name: Verify (${{ matrix.host }}) GNU-stack section
