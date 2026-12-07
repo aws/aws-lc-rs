@@ -357,6 +357,11 @@ fn check_certificate(
     }
     check_extensions(cert, original, role, purpose)?;
     check_key(cert, original)?;
+    // Trust in the anchor comes from its configuration. No certificate on the
+    // path relies on the anchor's own signature, so only its key is restricted.
+    if role == PathRole::Anchor {
+        return Ok(());
+    }
     check_signature_algorithm(cert)
 }
 

@@ -105,7 +105,7 @@ impl TrustStoreBuilder {
     /// could use: one whose extensions cannot be decoded, or whose name
     /// constraints or path length constraint are unsupported. The selected
     /// anchor must still meet the verification policy, including its CA
-    /// constraints, validity, and algorithm requirements. An anchor must be
+    /// constraints, validity, and key requirements. An anchor must be
     /// self-signed unless the caller explicitly enables
     /// [`VerificationPolicy::with_partial_chain`]. The target cannot be its
     /// own trust anchor.
@@ -327,14 +327,18 @@ pub enum Revocation {
 /// odd exponents of at least 65537 and at most 33 bits, and named P-256,
 /// P-384, or P-521 EC public keys. The original SPKI must use `rsaEncryption`
 /// with DER `NULL` (or absent parameters for compatibility), or `id-ecPublicKey`
-/// with the corresponding named-curve OID as its parameters. Certificate
-/// signatures must use RSA PKCS#1 v1.5 or ECDSA with SHA-256, SHA-384, or
-/// SHA-512. The inner and outer signature algorithm identifiers must agree.
-/// RSA PKCS#1 v1.5 signature parameters may be `NULL` or absent; ECDSA
-/// signature parameters must be absent. RSA-PSS certificate signatures are
-/// not supported (independent of CSR signature support). The anchor's declared
-/// signature algorithm is subject to this policy even when partial-chain
-/// verification is enabled.
+/// with the corresponding named-curve OID as its parameters. The signature on
+/// every certificate below the trust anchor must use RSA PKCS#1 v1.5 or ECDSA
+/// with SHA-256, SHA-384, or SHA-512. The inner and outer signature algorithm
+/// identifiers must agree. RSA PKCS#1 v1.5 signature parameters may be `NULL`
+/// or absent; ECDSA signature parameters must be absent. RSA-PSS certificate
+/// signatures are not supported (independent of CSR signature support).
+///
+/// The trust anchor's public key is subject to this policy, but the algorithm
+/// of its own signature is not: trust in an anchor comes from its
+/// configuration, and no other certificate relies on that signature. Unless
+/// partial-chain verification is enabled, AWS-LC must still be able to verify
+/// the anchor's self-signature.
 #[derive(Clone, Copy, Debug)]
 pub struct VerificationPolicy<'a> {
     purpose: VerificationPurpose<'a>,
@@ -366,8 +370,8 @@ impl<'a> VerificationPolicy<'a> {
 
     /// Allows a configured CA that is not self-signed to terminate the path.
     /// The anchor's own signature is not verified in this mode. Its validity,
-    /// constraints, key, and declared signature algorithm must still meet the
-    /// policy. This does not trust unconfigured issuers.
+    /// constraints, and key must still meet the policy. This does not trust
+    /// unconfigured issuers.
     #[must_use]
     pub fn with_partial_chain(mut self) -> Self {
         self.partial_chain = true;

@@ -466,7 +466,7 @@ fn rejects_unknown_critical_extensions_at_each_depth() {
 }
 
 #[test]
-fn rejects_weak_rsa_keys_and_sha1_signatures_at_every_depth() {
+fn rejects_weak_rsa_keys_at_every_depth_and_sha1_signatures_below_the_anchor() {
     let server = cert!("server");
     let intermediate = cert!("intermediate");
     let root = cert!("root");
@@ -506,13 +506,23 @@ fn rejects_weak_rsa_keys_and_sha1_signatures_at_every_depth() {
         Failure::UnsupportedAlgorithm,
         2,
     );
-    let weak_anchor = single_anchor(&cert!("root-sha1")).0;
+}
+
+#[test]
+fn trust_anchor_signature_algorithm_is_not_restricted() {
+    let server = cert!("server");
+    let intermediate = cert!("intermediate");
+    // The primary root's subject and key, self-signed with SHA-1.
+    let anchor = cert!("root-sha1");
+    let (store, id) = single_anchor(&anchor);
+    let tls = policy(SERVER);
+
+    // The default policy verifies the SHA-1 self-signature; a partial chain does not.
     for policy in [tls, tls.with_partial_chain()] {
-        assert_failure(
-            weak_anchor.verify(&server, from_ref(&intermediate), &policy, time),
-            Failure::UnsupportedAlgorithm,
-            2,
-        );
+        let path = store
+            .verify(&server, from_ref(&intermediate), &policy, check_time())
+            .unwrap();
+        assert_path(&path, &id, &[&server, &intermediate, &anchor]);
     }
 }
 
