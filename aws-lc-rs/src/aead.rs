@@ -966,8 +966,8 @@ impl LessSafeKey {
     // This method must not be used.
     //
     /// # Errors
-    /// `error::Unspecified` if the encryption operation fails; `out` then keeps its
-    /// length and contents.
+    /// `error::Unspecified` if `out` cannot grow or the encryption operation fails;
+    /// `out` then keeps its length and contents.
     #[cfg(feature = "alloc")]
     #[cfg_attr(aws_lc_rs_docsrs, doc(cfg(feature = "alloc")))]
     #[inline]

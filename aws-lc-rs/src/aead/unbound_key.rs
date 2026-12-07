@@ -255,7 +255,7 @@ impl UnboundKey {
         self.check_per_nonce_max_bytes(in_plaintext.len() + extra_in.len())?;
         let extra_out_and_tag_len = extra_in.len() + self.algorithm().tag_len();
         let total_len = in_plaintext.len() + extra_out_and_tag_len;
-        out.reserve(total_len);
+        out.try_reserve(total_len).map_err(|_| Unspecified)?;
         // Slicing to exactly the reserved length bounds what the AEAD is told it may
         // write by the slices themselves, rather than by the sums above not wrapping.
         let (out_ciphertext, extra_out_and_tag) =
@@ -290,7 +290,7 @@ impl UnboundKey {
         // `in_plaintext.len()` bytes of the spare capacity, and `out_tag_len` bytes of
         // extra ciphertext and tag right after them; `out_tag_len` is at most the
         // `extra_out_and_tag.len()` it was given as `max_out_tag_len`, and both slices
-        // lie within the capacity that `reserve` made room for.
+        // lie within the capacity that `try_reserve` made room for.
         unsafe { out.set_len(out.len() + in_plaintext.len() + out_tag_len) };
         Ok(())
     }
