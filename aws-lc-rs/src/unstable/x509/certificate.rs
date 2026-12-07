@@ -614,6 +614,7 @@ impl BasicConstraints {
 }
 
 /// Key Usage bits. Bit `n` in [`Self::bits`] represents named Key Usage bit `n`.
+/// Combine usages with `|`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct KeyUsage(u16);
 
@@ -665,6 +666,14 @@ impl KeyUsage {
             *out = byte.reverse_bits();
         }
         Ok(Self(u16::from_le_bytes(bytes)))
+    }
+}
+
+impl core::ops::BitOr for KeyUsage {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
     }
 }
 

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
 use super::{
-    Csr, CsrBuilder, CsrSigningKey, ErrorKind, Extension, KeyUsage, Name, NameAttribute,
-    NameBuilder, SubjectAltName,
+    Csr, CsrBuilder, CsrSigningKey, ErrorKind, Name, NameAttributeType, NameBuilder,
+    RequestedExtension, SubjectAltName,
 };
 use crate::aws_lc::{
     d2i_X509_REQ, ASN1_STRING_get0_data, ASN1_STRING_length, ASN1_STRING_type, EVP_PKEY_cmp,
@@ -29,6 +29,7 @@ use crate::signature::{
     ECDSA_P521_SHA512_ASN1_SIGNING, ECDSA_P521_SHA512_FIXED_SIGNING, RSA_PKCS1_SHA384,
     RSA_PSS_SHA256,
 };
+use crate::unstable::x509::certificate::KeyUsage;
 use core::ffi::c_int;
 use core::ptr::{null, null_mut};
 use core::slice;
@@ -38,17 +39,17 @@ use std::process::{Command, Output, Stdio};
 
 fn test_subject() -> Name {
     NameBuilder::new()
-        .add(NameAttribute::Country, "US")
+        .add(NameAttributeType::Country, "US")
         .unwrap()
-        .add(NameAttribute::Organization, "Example Caf\u{e9}")
+        .add(NameAttributeType::Organization, "Example Caf\u{e9}")
         .unwrap()
-        .add(NameAttribute::CommonName, "example.com")
+        .add(NameAttributeType::CommonName, "example.com")
         .unwrap()
         .build()
 }
 
-fn test_san() -> Extension {
-    Extension::subject_alt_name(
+fn test_san() -> RequestedExtension {
+    RequestedExtension::subject_alt_name(
         &[
             SubjectAltName::DnsName("example.com"),
             SubjectAltName::IpAddress("192.0.2.1".parse().unwrap()),
@@ -61,14 +62,9 @@ fn test_san() -> Extension {
     .unwrap()
 }
 
-fn test_key_usage() -> Extension {
-    Extension::key_usage(
-        &[
-            KeyUsage::DecipherOnly,
-            KeyUsage::DigitalSignature,
-            KeyUsage::KeyAgreement,
-            KeyUsage::DigitalSignature,
-        ],
+fn test_key_usage() -> RequestedExtension {
+    RequestedExtension::key_usage(
+        KeyUsage::DECIPHER_ONLY | KeyUsage::DIGITAL_SIGNATURE | KeyUsage::KEY_AGREEMENT,
         true,
     )
     .unwrap()
@@ -256,7 +252,7 @@ fn rejects_invalid_names_and_extensions() {
     for value in ["", "us", "U1", "USA"] {
         assert_eq!(
             Name::builder()
-                .add(NameAttribute::Country, value)
+                .add(NameAttributeType::Country, value)
                 .unwrap_err()
                 .kind(),
             ErrorKind::InvalidParameter
@@ -265,7 +261,7 @@ fn rejects_invalid_names_and_extensions() {
     for value in ["", "a\0b", "a\nb"] {
         assert_eq!(
             Name::builder()
-                .add(NameAttribute::CommonName, value)
+                .add(NameAttributeType::CommonName, value)
                 .unwrap_err()
                 .kind(),
             ErrorKind::InvalidParameter
@@ -274,17 +270,17 @@ fn rejects_invalid_names_and_extensions() {
     let utf8 = "\u{e9}".repeat(64);
     let mut name = Name::builder();
     for _ in 0..64 {
-        name = name.add(NameAttribute::CommonName, &utf8).unwrap();
+        name = name.add(NameAttributeType::CommonName, &utf8).unwrap();
     }
     assert_eq!(
-        name.add(NameAttribute::CommonName, "another")
+        name.add(NameAttributeType::CommonName, "another")
             .unwrap_err()
             .kind(),
         ErrorKind::LimitExceeded
     );
     assert_eq!(
         Name::builder()
-            .add(NameAttribute::CommonName, &format!("{utf8}a"))
+            .add(NameAttributeType::CommonName, &format!("{utf8}a"))
             .unwrap_err()
             .kind(),
         ErrorKind::LimitExceeded
@@ -292,35 +288,39 @@ fn rejects_invalid_names_and_extensions() {
 
     for value in ["", "\u{e9}.example.com", "a\0b", "a b", "a\nb"] {
         assert_eq!(
-            Extension::subject_alt_name(&[SubjectAltName::DnsName(value)], false)
+            RequestedExtension::subject_alt_name(&[SubjectAltName::DnsName(value)], false)
                 .unwrap_err()
                 .kind(),
             ErrorKind::InvalidParameter
         );
     }
     assert_eq!(
-        Extension::subject_alt_name(&[], false).unwrap_err().kind(),
+        RequestedExtension::subject_alt_name(&[], false)
+            .unwrap_err()
+            .kind(),
         ErrorKind::InvalidParameter
     );
     assert_eq!(
-        Extension::subject_alt_name(&[SubjectAltName::DnsName("example.com"); 129], false)
+        RequestedExtension::subject_alt_name(&[SubjectAltName::DnsName("example.com"); 129], false)
             .unwrap_err()
             .kind(),
         ErrorKind::LimitExceeded
     );
     assert_eq!(
-        Extension::subject_alt_name(&[SubjectAltName::Uri(&"a".repeat(2049))], false)
+        RequestedExtension::subject_alt_name(&[SubjectAltName::Uri(&"a".repeat(2049))], false)
             .unwrap_err()
             .kind(),
         ErrorKind::LimitExceeded
     );
-    for usages in [
-        &[][..],
-        &[KeyUsage::EncipherOnly],
-        &[KeyUsage::DecipherOnly],
+    for usage in [
+        KeyUsage::ENCIPHER_ONLY,
+        KeyUsage::DECIPHER_ONLY,
+        KeyUsage::ENCIPHER_ONLY | KeyUsage::DIGITAL_SIGNATURE,
     ] {
         assert_eq!(
-            Extension::key_usage(usages, true).unwrap_err().kind(),
+            RequestedExtension::key_usage(usage, true)
+                .unwrap_err()
+                .kind(),
             ErrorKind::InvalidParameter
         );
     }

@@ -12,16 +12,16 @@
 //! ```
 //! use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P521_SHA512_FIXED_SIGNING};
 //! use aws_lc_rs::unstable::x509::csr::{
-//!     CsrBuilder, CsrSigningKey, Extension, Name, NameAttribute, SubjectAltName,
+//!     CsrBuilder, CsrSigningKey, Name, NameAttributeType, RequestedExtension, SubjectAltName,
 //! };
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let key = EcdsaKeyPair::generate(&ECDSA_P521_SHA512_FIXED_SIGNING)?;
 //! let subject = Name::builder()
-//!     .add(NameAttribute::CommonName, "example.com")?
+//!     .add(NameAttributeType::CommonName, "example.com")?
 //!     .build();
 //! let mut builder = CsrBuilder::new(subject);
-//! builder.add_extension(Extension::subject_alt_name(
+//! builder.add_extension(RequestedExtension::subject_alt_name(
 //!     &[SubjectAltName::DnsName("example.com")],
 //!     false,
 //! )?)?;
@@ -36,8 +36,8 @@ mod extensions;
 mod name;
 mod signing;
 
-pub use extensions::{Extension, KeyUsage, SubjectAltName};
-pub use name::{Name, NameAttribute, NameBuilder};
+pub use extensions::{RequestedExtension, SubjectAltName};
+pub use name::{Name, NameAttributeType, NameBuilder};
 pub use signing::CsrSigningKey;
 
 use super::{pem, Error, ErrorKind, ErrorScope};
@@ -76,7 +76,7 @@ impl Csr {
 #[derive(Debug)]
 pub struct CsrBuilder {
     subject: Name,
-    extensions: Vec<Extension>,
+    extensions: Vec<RequestedExtension>,
 }
 
 impl CsrBuilder {
@@ -94,7 +94,7 @@ impl CsrBuilder {
     ///
     /// # Errors
     /// Returns [`ErrorKind::DuplicateExtension`] if an extension of this type is already present.
-    pub fn add_extension(&mut self, extension: Extension) -> Result<&mut Self, Error> {
+    pub fn add_extension(&mut self, extension: RequestedExtension) -> Result<&mut Self, Error> {
         if self.extensions.iter().any(|e| e.nid() == extension.nid()) {
             return Err(ErrorKind::DuplicateExtension.into());
         }
@@ -112,8 +112,8 @@ impl CsrBuilder {
     /// request cannot be constructed or signed.
     ///
     /// ```compile_fail,E0382
-    /// # use aws_lc_rs::unstable::x509::csr::{CsrBuilder, CsrSigningKey, Extension, Name};
-    /// # fn attempt_to_modify(key: CsrSigningKey<'_>, extension: Extension) {
+    /// # use aws_lc_rs::unstable::x509::csr::{CsrBuilder, CsrSigningKey, Name, RequestedExtension};
+    /// # fn attempt_to_modify(key: CsrSigningKey<'_>, extension: RequestedExtension) {
     /// let mut builder = CsrBuilder::new(Name::default());
     /// let _request = builder.sign(key);
     /// builder.add_extension(extension).unwrap(); // The builder was moved.

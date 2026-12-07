@@ -17,7 +17,7 @@ const MAX_RDNS: usize = 64;
 /// Each attribute occupies a single-valued relative distinguished name (RDN), in insertion
 /// order. The name may be empty, for example when requesting only subject alternative names.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Name(Vec<(NameAttribute, String)>);
+pub struct Name(Vec<(NameAttributeType, String)>);
 
 impl Name {
     /// Starts building an empty subject name.
@@ -31,7 +31,7 @@ impl Name {
             LcPtr::new(unsafe { X509_NAME_new() }).map_err(|()| ErrorKind::BackendFailure)?;
         for (attribute, value) in &self.0 {
             let string_type = match attribute {
-                NameAttribute::Country => V_ASN1_PRINTABLESTRING,
+                NameAttributeType::Country => V_ASN1_PRINTABLESTRING,
                 _ => V_ASN1_UTF8STRING,
             };
             let len = isize::try_from(value.len()).map_err(|_| ErrorKind::LimitExceeded)?;
@@ -52,10 +52,13 @@ impl Name {
     }
 }
 
-/// A supported subject name attribute.
+/// The type of a supported subject name attribute.
+///
+/// This selects the attribute to add to a [`Name`]. It is not a view of an
+/// attribute in an inspected certificate.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
-pub enum NameAttribute {
+pub enum NameAttributeType {
     /// Common name (`CN`).
     CommonName,
     /// Country name (`C`), a two-letter uppercase ASCII country code.
@@ -70,7 +73,7 @@ pub enum NameAttribute {
     OrganizationalUnit,
 }
 
-impl NameAttribute {
+impl NameAttributeType {
     fn nid(self) -> c_int {
         match self {
             Self::CommonName => NID_commonName,
@@ -107,7 +110,7 @@ impl NameAttribute {
 /// Builds the owned [`Name`] used as a CSR subject.
 #[derive(Clone, Debug, Default)]
 pub struct NameBuilder {
-    attributes: Vec<(NameAttribute, String)>,
+    attributes: Vec<(NameAttributeType, String)>,
 }
 
 impl NameBuilder {
@@ -127,7 +130,7 @@ impl NameBuilder {
     /// country value other than two uppercase ASCII letters. Returns [`ErrorKind::LimitExceeded`]
     /// for more than 64 RDNs or more than the permitted characters per value (128 for locality and
     /// state or province, 64 for common name, organization, and organizational unit).
-    pub fn add(mut self, attribute: NameAttribute, value: &str) -> Result<Self, Error> {
+    pub fn add(mut self, attribute: NameAttributeType, value: &str) -> Result<Self, Error> {
         if self.attributes.len() >= MAX_RDNS {
             return Err(ErrorKind::LimitExceeded.into());
         }
