@@ -98,7 +98,7 @@ jobs:
         run: |
           echo 'CROSS_TEST_EXTRA_FLAG=--all-targets' >> "$GITHUB_ENV"
       - name: Cross-compilation (test release)
-        run: cross test -p aws-lc-rs --release "${CROSS_TEST_EXTRA_FLAG}" --features unstable --target ${{ matrix.target[0] }}
+        run: cross test -p aws-lc-rs --release "${CROSS_TEST_EXTRA_FLAG}" --features unstable-x509 --target ${{ matrix.target[0] }}
       - name: Verify wasm artifact uses non-shared memory
         if: ${{ matrix.target[0] == 'wasm32-unknown-emscripten' }}
         # Functional tests pass regardless of the wasm memory model because the
