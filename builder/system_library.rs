@@ -406,6 +406,7 @@ impl SystemLib {
         let include_dir = &self.layout.include_dir;
 
         copy_writable(&bindings, &out_dir().join("bindings.rs"))?;
+        println!("cargo:rerun-if-changed={}", bindings.display());
         emit_warning(format!(
             "Using pre-generated bindings from: {}",
             bindings.display()

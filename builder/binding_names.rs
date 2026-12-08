@@ -15,9 +15,27 @@ pub(crate) fn strip_binding_link_prefixes(bindings: &str) -> String {
         .replace(r#"[link_name = "\u{1}aws_lc_"#, r#"[link_name = "aws_lc_"#)
 }
 
+/// Checks for the public declaration in bindgen output, formatted or unformatted.
+pub(crate) fn declares_private_seed(bindings: &str) -> bool {
+    bindings.contains("pub fn EVP_PKEY_get_private_seed(")
+        || bindings.contains("pub fn EVP_PKEY_get_private_seed (")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_declares_private_seed() {
+        for (bindings, expected) in [
+            ("pub fn EVP_PKEY_get_private_seed();", true),
+            ("pub fn EVP_PKEY_get_private_seed () ;", true),
+            ("pub fn EVP_PKEY_get_private_seed_legacy();", false),
+            ("pub fn prefix_EVP_PKEY_get_private_seed ();", false),
+        ] {
+            assert_eq!(declares_private_seed(bindings), expected, "{bindings}");
+        }
+    }
 
     #[test]
     fn test_strip_binding_link_prefixes() {

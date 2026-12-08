@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::{env, fmt};
 
-use binding_names::strip_binding_link_prefixes;
+use binding_names::{declares_private_seed, strip_binding_link_prefixes};
 use cc_builder::CcBuilder;
 use cmake_builder::CmakeBuilder;
 use system_library::SystemLib;
@@ -553,18 +553,37 @@ pub(crate) fn use_out_dir_bindings() {
     emit_rustc_cfg("use_bindgen_pregenerated");
 }
 
+const NATIVE_PRIVATE_SEED_CFG: &str = "aws_lc_has_native_private_seed";
+
 /// Exports the path of the bindings file the crate compiles as `bindings`, so that dependents'
 /// build scripts can check which AWS-LC functions it declares. This mirrors the `cfg` selection
 /// in `src/lib.rs`.
+///
+/// Also sets `cfg(aws_lc_has_native_private_seed)` if those bindings declare
+/// `EVP_PKEY_get_private_seed`.
 fn emit_bindings_metadata(manifest_dir: &Path) {
     let bindings = if USE_OUT_DIR_BINDINGS.load(Ordering::Relaxed) {
         out_dir().join("bindings.rs")
     } else {
-        manifest_dir
+        let bindings = manifest_dir
             .join("src")
-            .join(format!("{}.rs", target_platform_prefix("crypto")))
+            .join(format!("{}.rs", target_platform_prefix("crypto")));
+        // Watch binding inputs, not files written by this build script.
+        if !is_pregenerating_bindings() {
+            println!("cargo:rerun-if-changed={}", bindings.display());
+        }
+        bindings
     };
     println!("cargo:bindings={}", bindings.display());
+    let contents = std::fs::read_to_string(&bindings).unwrap_or_else(|err| {
+        panic!(
+            "Unable to read selected bindings {}: {err}",
+            bindings.display()
+        )
+    });
+    if declares_private_seed(&contents) {
+        emit_rustc_cfg(NATIVE_PRIVATE_SEED_CFG);
+    }
 }
 
 #[allow(dead_code)]
@@ -1344,6 +1363,7 @@ fn test_clang_cl_command() -> bool {
 
 fn prepare_cargo_cfg() {
     if cfg!(clippy) {
+        println!("cargo:rustc-check-cfg=cfg({NATIVE_PRIVATE_SEED_CFG})");
         println!("cargo:rustc-check-cfg=cfg(use_bindgen_pregenerated)");
         println!("cargo:rustc-check-cfg=cfg(aarch64_linux_android)");
         println!("cargo:rustc-check-cfg=cfg(aarch64_apple_darwin)");

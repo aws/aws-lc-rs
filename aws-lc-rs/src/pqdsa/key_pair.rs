@@ -231,28 +231,17 @@ impl PqdsaKeyPair {
     /// [`Self::from_raw_private_key`].
     pub fn seed(&self) -> Result<PqdsaSeedRaw<'static>, Unspecified> {
         let seed_len = self.algorithm.0.id.seed_size_bytes();
-
-        #[cfg(aws_lc_has = "EVP_PKEY_get_private_seed")]
-        {
-            let mut seed = vec![0u8; seed_len];
-            let result = self
-                .evp_pkey
-                .as_const()
-                .marshal_private_seed_to_buffer(&mut seed);
-            // Wrapped before the result is checked, so that the buffer is zeroized either way.
-            let seed = PqdsaSeedRaw::new(seed);
-            if result == Ok(seed_len) {
-                Ok(seed)
-            } else {
-                Err(Unspecified)
-            }
-        }
-
-        // The AWS-LC bindings do not declare `EVP_PKEY_get_private_seed` (the FIPS 4.x module
-        // lacks it, for example), so the seed is read from the PKCS#8 encoding instead.
-        #[cfg(not(aws_lc_has = "EVP_PKEY_get_private_seed"))]
-        {
-            seed_from_pkcs8v1(self.to_pkcs8v1()?.as_ref(), seed_len)
+        let mut seed = vec![0u8; seed_len];
+        let result = self
+            .evp_pkey
+            .as_const()
+            .marshal_private_seed_to_buffer(&mut seed);
+        // Wrap first, so that the buffer is zeroized on failure too.
+        let seed = PqdsaSeedRaw::new(seed);
+        if result == Ok(seed_len) {
+            Ok(seed)
+        } else {
+            Err(Unspecified)
         }
     }
 
@@ -304,52 +293,6 @@ impl PqdsaKeyPair {
 unsafe impl Send for PqdsaKeyPair {}
 
 unsafe impl Sync for PqdsaKeyPair {}
-
-/// Reads the seed from the PKCS#8 v1 encoding of an ML-DSA private key.
-///
-/// The `privateKey` must hold the `seed` choice of `ML-DSA-PrivateKey` and nothing else: a
-/// `[0] IMPLICIT OCTET STRING` of `seed_len` bytes. Any other encoding, such as that of the
-/// expanded key, is rejected rather than misread as a seed.
-///
-/// [`PqdsaKeyPair::seed`] uses this when the AWS-LC bindings do not declare
-/// `EVP_PKEY_get_private_seed`. It is also built for tests, so that it is exercised wherever
-/// the tests run.
-#[cfg(any(test, not(aws_lc_has = "EVP_PKEY_get_private_seed")))]
-fn seed_from_pkcs8v1(pkcs8: &[u8], seed_len: usize) -> Result<PqdsaSeedRaw<'static>, Unspecified> {
-    use crate::aws_lc::{
-        CBS_data, CBS_get_asn1, CBS_len, CBS, CBS_ASN1_CONTEXT_SPECIFIC, CBS_ASN1_INTEGER,
-        CBS_ASN1_OCTETSTRING, CBS_ASN1_SEQUENCE, CBS_ASN1_TAG,
-    };
-    use crate::cbs::build_CBS;
-
-    // Returns the contents of the element at the front of `cbs`, which must have the given tag.
-    // The integer type of the tag constants depends on how the bindings were generated.
-    fn get_asn1<T: TryInto<CBS_ASN1_TAG>>(cbs: &mut CBS, tag: T) -> Result<CBS, Unspecified> {
-        let tag = tag.try_into().map_err(|_| Unspecified)?;
-        let mut contents = build_CBS(&[]);
-        if 1 == unsafe { CBS_get_asn1(cbs, &mut contents, tag) } {
-            Ok(contents)
-        } else {
-            Err(Unspecified)
-        }
-    }
-
-    // PrivateKeyInfo ::= SEQUENCE { version, privateKeyAlgorithm, privateKey OCTET STRING, ... }
-    let mut pkcs8 = build_CBS(pkcs8);
-    let mut private_key_info = get_asn1(&mut pkcs8, CBS_ASN1_SEQUENCE)?;
-    get_asn1(&mut private_key_info, CBS_ASN1_INTEGER)?;
-    get_asn1(&mut private_key_info, CBS_ASN1_SEQUENCE)?;
-    let mut private_key = get_asn1(&mut private_key_info, CBS_ASN1_OCTETSTRING)?;
-    // ML-DSA-PrivateKey ::= CHOICE { seed [0] OCTET STRING, expandedKey OCTET STRING, both ... }
-    // The tag of `seed` is context-specific, primitive, and number 0.
-    let seed = get_asn1(&mut private_key, CBS_ASN1_CONTEXT_SPECIFIC)?;
-    if 0 != unsafe { CBS_len(&private_key) } || seed_len != unsafe { CBS_len(&seed) } {
-        return Err(Unspecified);
-    }
-    Ok(PqdsaSeedRaw::new(
-        unsafe { core::slice::from_raw_parts(CBS_data(&seed), seed_len) }.to_vec(),
-    ))
-}
 
 pub(crate) fn evp_key_pqdsa_generate(nid: c_int) -> Result<LcPtr<EVP_PKEY>, Unspecified> {
     let params_fn = |ctx| {
@@ -710,12 +653,10 @@ mod tests {
             let seed = kp.seed().unwrap();
             assert_eq!(seed.as_ref().len(), alg.seed_len());
 
-            // The seed reconstructs the key pair, which then returns that seed.
             let from_seed = PqdsaKeyPair::from_seed(alg, seed.as_ref()).unwrap();
             assert_eq!(kp.public_key().as_ref(), from_seed.public_key().as_ref());
             assert_eq!(from_seed.seed().unwrap().as_ref(), seed.as_ref());
 
-            // So does a key pair loaded from the PKCS#8 encoding.
             let pkcs8 = kp.to_pkcs8v1().unwrap();
             let from_pkcs8 = PqdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref()).unwrap();
             assert_eq!(from_pkcs8.seed().unwrap().as_ref(), seed.as_ref());
@@ -732,8 +673,6 @@ mod tests {
         }
     }
 
-    // A key pair that holds only the expanded private key has no seed to return, however it
-    // was loaded.
     #[test]
     fn test_seed_unavailable_for_expanded_key() {
         for &alg in TEST_ALGORITHMS {
@@ -750,7 +689,7 @@ mod tests {
         }
     }
 
-    // A PKCS#8 encoding that holds both the seed and the expanded private key keeps the seed.
+    // The `both` encoding holds the seed and the expanded private key.
     #[test]
     fn test_seed_available_for_pkcs8_with_both() {
         for &alg in TEST_ALGORITHMS {
@@ -762,48 +701,6 @@ mod tests {
             let pkcs8 = pkcs8v1_with_private_key(&kp, &der(0x30, &both));
             let from_pkcs8 = PqdsaKeyPair::from_pkcs8(alg, &pkcs8).unwrap();
             assert_eq!(from_pkcs8.seed().unwrap().as_ref(), seed.as_ref());
-        }
-    }
-
-    // Where the AWS-LC bindings do not declare `EVP_PKEY_get_private_seed`, the seed is read
-    // from the PKCS#8 encoding. That must only ever return the contents of the `seed` choice:
-    // an encoding of the expanded private key must be rejected, not returned as if it were a
-    // seed.
-    #[test]
-    fn test_seed_from_pkcs8v1_rejects_other_encodings() {
-        for &alg in TEST_ALGORITHMS {
-            let seed_len = alg.seed_len();
-            let kp = PqdsaKeyPair::generate(alg).unwrap();
-            let seed = kp.seed().unwrap();
-            let seed = seed.as_ref();
-            let raw = kp.private_key().as_raw_bytes().unwrap();
-            let pkcs8 = kp.to_pkcs8v1().unwrap();
-            let pkcs8 = pkcs8.as_ref();
-
-            assert_eq!(seed_from_pkcs8v1(pkcs8, seed_len).unwrap().as_ref(), seed);
-            // The encodings built below differ from that of the key pair only in `privateKey`.
-            let seed_choice = der(0x80, seed);
-            assert_eq!(pkcs8v1_with_private_key(&kp, &seed_choice), pkcs8);
-
-            let expanded_key = der(0x04, raw.as_ref());
-            let both = der(0x30, &[der(0x04, seed), expanded_key.clone()].concat());
-            let short_seed = der(0x80, &seed[1..]);
-            let long_seed = der(0x80, &[seed, &[0]].concat());
-            let trailing_data = [seed_choice.as_slice(), &[0x05, 0x00]].concat();
-            for private_key in [
-                expanded_key,
-                both,
-                short_seed,
-                long_seed,
-                trailing_data,
-                vec![],
-            ] {
-                let pkcs8 = pkcs8v1_with_private_key(&kp, &private_key);
-                assert!(seed_from_pkcs8v1(&pkcs8, seed_len).is_err());
-            }
-
-            assert!(seed_from_pkcs8v1(&pkcs8[..pkcs8.len() - 1], seed_len).is_err());
-            assert!(seed_from_pkcs8v1(&[], seed_len).is_err());
         }
     }
 
