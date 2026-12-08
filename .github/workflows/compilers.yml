@@ -57,12 +57,23 @@ jobs:
           # Use kernel.org mirror for more reliable package access
           sed -i 's|archive.ubuntu.com|mirrors.edge.kernel.org|g' /etc/apt/sources.list
           sed -i 's|security.ubuntu.com|mirrors.edge.kernel.org|g' /etc/apt/sources.list
-          apt-get update
-          apt-get install -y ca-certificates
-          apt-get install -y cmake curl sudo git
-          apt-get install -y gpg-agent software-properties-common dirmngr
-          apt-get install -y gcc-${CI_GCC_VERSION} g++-${CI_GCC_VERSION}
-          apt-get install -y build-essential
+          # No git/checkout is available yet in this bare container, so retry
+          # inline rather than via a local composite action.
+          retry() {
+            n=0
+            until "$@"; do
+              n=$((n + 1))
+              [ "${n}" -ge 5 ] && { echo "'$*' failed after ${n} attempts" >&2; return 1; }
+              sleep $((n * 10))
+            done
+          }
+          # apt-get update only warns (exit 0) on fetch errors unless Error-Mode=any.
+          retry apt-get update -o APT::Update::Error-Mode=any
+          retry apt-get install -y ca-certificates
+          retry apt-get install -y cmake curl sudo git
+          retry apt-get install -y gpg-agent software-properties-common dirmngr
+          retry apt-get install -y gcc-${CI_GCC_VERSION} g++-${CI_GCC_VERSION}
+          retry apt-get install -y build-essential
           curl ${CURL_RETRY_FLAGS} -O "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"
           tar -C /usr/local -xzf "go${GO_VERSION}.linux-amd64.tar.gz"
           rm "go${GO_VERSION}.linux-amd64.tar.gz"
@@ -270,12 +281,23 @@ jobs:
           # Use kernel.org mirror for more reliable package access
           sed -i 's|archive.ubuntu.com|mirrors.edge.kernel.org|g' /etc/apt/sources.list
           sed -i 's|security.ubuntu.com|mirrors.edge.kernel.org|g' /etc/apt/sources.list
-          apt-get update
-          apt-get install -y ca-certificates
-          apt-get install -y cmake curl sudo git
-          apt-get install -y gpg-agent software-properties-common dirmngr
-          apt-get install -y gcc-${CI_GCC_VERSION} g++-${CI_GCC_VERSION}
-          apt-get install -y build-essential
+          # No git/checkout is available yet in this bare container, so retry
+          # inline rather than via a local composite action.
+          retry() {
+            n=0
+            until "$@"; do
+              n=$((n + 1))
+              [ "${n}" -ge 5 ] && { echo "'$*' failed after ${n} attempts" >&2; return 1; }
+              sleep $((n * 10))
+            done
+          }
+          # apt-get update only warns (exit 0) on fetch errors unless Error-Mode=any.
+          retry apt-get update -o APT::Update::Error-Mode=any
+          retry apt-get install -y ca-certificates
+          retry apt-get install -y cmake curl sudo git
+          retry apt-get install -y gpg-agent software-properties-common dirmngr
+          retry apt-get install -y gcc-${CI_GCC_VERSION} g++-${CI_GCC_VERSION}
+          retry apt-get install -y build-essential
           curl ${CURL_RETRY_FLAGS} -O "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"
           tar -C /usr/local -xzf "go${GO_VERSION}.linux-amd64.tar.gz"
           rm "go${GO_VERSION}.linux-amd64.tar.gz"
