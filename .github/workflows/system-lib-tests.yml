@@ -263,11 +263,13 @@ jobs:
             cargo_args: "-p aws-lc-rs --lib"
             cargo_cmd: "test"
 
+          # Runs the sanity tests rather than only building: they fail if the
+          # install's bindings declare a function the builder did not detect.
           - name: "aws-lc-sys, static"
             install_subdir: "install"
             static: "1"
-            cargo_args: "-p aws-lc-sys"
-            cargo_cmd: "build"
+            cargo_args: "-p aws-lc-sys --test sanity-tests"
+            cargo_cmd: "test"
 
           - name: "aws-lc-sys, static, prefixed"
             install_subdir: "install-prefixed"
@@ -558,6 +560,15 @@ jobs:
             exit 1
           fi
 
+      # aws-lc-sys's own tests. On the default floor (AWS-LC 4.x) they exercise
+      # its Rust fallback for `EVP_PKEY_get_private_seed`, which is compiled
+      # only when the install's bindings lack the function.
+      - name: Run aws-lc-sys tests against the minimum install
+        env:
+          AWS_LC_SYS_SYSTEM_DIR: ${{ github.workspace }}/install-min
+          AWS_LC_SYS_STATIC: "1"
+        run: cargo test -p aws-lc-sys --lib --test sanity-tests
+
       # The default floor must NOT satisfy the stricter `unstable` floor: with
       # the feature on, selecting this install explicitly is a hard error that
       # names the feature.
@@ -596,11 +607,12 @@ jobs:
             cargo_args: "-p aws-lc-rs --lib"
             cargo_cmd: "test"
 
+          # Runs the sanity tests rather than only building (see test-unix).
           - name: "aws-lc-sys, static"
             install_subdir: "install"
             static: "1"
-            cargo_args: "-p aws-lc-sys"
-            cargo_cmd: "build"
+            cargo_args: "-p aws-lc-sys --test sanity-tests"
+            cargo_cmd: "test"
 
           - name: "aws-lc-sys, static, prefixed"
             install_subdir: "install-prefixed"

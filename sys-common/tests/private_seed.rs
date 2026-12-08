@@ -3,9 +3,10 @@
 
 use aws_lc_sys::{
     ERR_clear_error, ERR_get_error, ERR_peek_error, ERR_put_error, EVP_PKEY_free,
-    EVP_PKEY_get_private_seed, EVP_PKEY_get_raw_private_key, EVP_PKEY_new_raw_private_key,
-    EVP_PKEY_pqdsa_new_raw_private_key, ERR_GET_LIB, ERR_GET_REASON, ERR_LIB_USER, EVP_PKEY,
-    EVP_PKEY_ED25519, NID_MLDSA44,
+    EVP_PKEY_get_private_seed, EVP_PKEY_get_raw_private_key, EVP_PKEY_get_raw_public_key,
+    EVP_PKEY_new, EVP_PKEY_new_raw_private_key, EVP_PKEY_pqdsa_new_raw_private_key,
+    EVP_PKEY_pqdsa_new_raw_public_key, EVP_PKEY_set_type, ERR_GET_LIB, ERR_GET_REASON,
+    ERR_LIB_USER, EVP_PKEY, EVP_PKEY_ED25519, EVP_PKEY_PQDSA, NID_MLDSA44,
 };
 use core::mem::MaybeUninit;
 use core::ptr::{null, null_mut};
@@ -13,7 +14,9 @@ use core::ptr::{null, null_mut};
 const ERR_LIB_EVP: i32 = aws_lc_sys::ERR_LIB_EVP as _;
 // From openssl/evp_errors.h; the universal bindings omit EVP reason codes.
 const EVP_R_BUFFER_TOO_SMALL: i32 = 100;
+const EVP_R_NO_PARAMETERS_SET: i32 = 124;
 const EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE: i32 = 125;
+const EVP_R_NOT_A_PRIVATE_KEY: i32 = 130;
 
 const SEED: [u8; 32] = *b"0123456789abcdefghijklmnopqrstuv";
 const SENTINEL: u8 = 0xa5;
@@ -22,7 +25,7 @@ struct Pkey(*mut EVP_PKEY);
 
 impl Pkey {
     fn new(key: *mut EVP_PKEY) -> Self {
-        assert!(!key.is_null(), "private key creation failed");
+        assert!(!key.is_null(), "key creation failed");
         Self(key)
     }
 
@@ -45,6 +48,22 @@ impl Pkey {
             1
         );
         Self::mldsa44(&expanded[..len])
+    }
+
+    fn public_mldsa44(&self) -> Self {
+        let mut len = 0;
+        assert_eq!(
+            unsafe { EVP_PKEY_get_raw_public_key(self.0, null_mut(), &mut len) },
+            1
+        );
+        let mut public = vec![0; len];
+        assert_eq!(
+            unsafe { EVP_PKEY_get_raw_public_key(self.0, public.as_mut_ptr(), &mut len) },
+            1
+        );
+        Self::new(unsafe {
+            EVP_PKEY_pqdsa_new_raw_public_key(NID_MLDSA44 as _, public.as_ptr(), len)
+        })
     }
 
     fn raw_private_key_len(&self) -> usize {
@@ -73,17 +92,26 @@ fn assert_evp_failure(reason: i32, call: impl FnOnce() -> i32) {
 }
 
 #[track_caller]
-fn assert_seed_unsupported(key: &Pkey, raw_key_len: usize) {
+fn assert_seed_failure(key: &Pkey, reason: i32, raw_key_len: usize) {
     // Fit the raw key, but start with a different length to detect writes to out_len.
     let mut out = vec![SENTINEL; raw_key_len + 1];
     for ptr in [null_mut(), out.as_mut_ptr()] {
         let mut len = out.len();
-        assert_evp_failure(EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE, || unsafe {
+        assert_evp_failure(reason, || unsafe {
             EVP_PKEY_get_private_seed(key.0, ptr, &mut len)
         });
         assert_eq!(len, out.len());
     }
     assert!(out.iter().all(|&byte| byte == SENTINEL));
+}
+
+#[track_caller]
+fn assert_seed_unsupported(key: &Pkey, raw_key_len: usize) {
+    assert_seed_failure(
+        key,
+        EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE,
+        raw_key_len,
+    );
 }
 
 #[test]
@@ -151,6 +179,20 @@ fn rejects_expanded_unsupported_and_null() {
         0
     );
     unsafe { ERR_clear_error() };
+}
+
+#[test]
+fn rejects_keys_without_a_private_key() {
+    let public_only = Pkey::mldsa44(&SEED).public_mldsa44();
+    assert_seed_failure(&public_only, EVP_R_NOT_A_PRIVATE_KEY, SEED.len());
+
+    // The 4.x encoder that the fallback calls dereferences the key material unchecked.
+    let empty = Pkey::new(unsafe { EVP_PKEY_new() });
+    assert_eq!(
+        unsafe { EVP_PKEY_set_type(empty.0, EVP_PKEY_PQDSA as _) },
+        1
+    );
+    assert_seed_failure(&empty, EVP_R_NO_PARAMETERS_SET, SEED.len());
 }
 
 #[test]
