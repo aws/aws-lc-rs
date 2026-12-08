@@ -55,6 +55,7 @@ include = [
     "/generated-include/**",
     "/include/**",
     "/src/**/*.rs",
+    "/sys-common/**/*.rs",
     "/tests/**/*.rs",
 ]
 build = "builder/main.rs"

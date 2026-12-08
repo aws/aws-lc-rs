@@ -1,6 +1,14 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0 OR ISC
-use aws_lc_fips_sys as aws_lc_sys;
+
+// As in `src/lib.rs`: the build script declares its cfgs to rustc only when linting.
+#![cfg_attr(not(clippy), allow(unexpected_cfgs))]
+#![cfg_attr(not(clippy), allow(unknown_lints))]
+
+extern crate aws_lc_fips_sys as aws_lc_sys;
+
+#[path = "../sys-common/tests/private_seed.rs"]
+mod private_seed;
 
 #[test]
 fn test_fips_mode() {

@@ -61,6 +61,12 @@ mod generated {
 #[cfg(use_bindgen_pregenerated)]
 pub use generated::*;
 
+#[cfg(not(aws_lc_has_native_private_seed))]
+#[path = "../sys-common/src/private_seed.rs"]
+mod private_seed;
+#[cfg(not(aws_lc_has_native_private_seed))]
+pub use private_seed::EVP_PKEY_get_private_seed;
+
 #[allow(non_snake_case, clippy::cast_possible_wrap)]
 #[must_use]
 pub fn ERR_GET_LIB(packed_error: u32) -> i32 {

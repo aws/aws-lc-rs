@@ -1,6 +1,13 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
+// As in `src/lib.rs`: the build script declares its cfgs to rustc only when linting.
+#![cfg_attr(not(clippy), allow(unexpected_cfgs))]
+#![cfg_attr(not(clippy), allow(unknown_lints))]
+
+#[path = "../sys-common/tests/private_seed.rs"]
+mod private_seed;
+
 #[test]
 fn test_fips_mode() {
     unsafe {

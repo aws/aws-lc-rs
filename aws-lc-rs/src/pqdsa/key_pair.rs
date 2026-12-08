@@ -4,7 +4,7 @@
 use crate::aws_lc::{
     EVP_PKEY_CTX_pqdsa_set_params, EVP_PKEY_pqdsa_new_raw_private_key, EVP_PKEY, EVP_PKEY_PQDSA,
 };
-use crate::encoding::{AsDer, AsRawBytes, Pkcs8V1Der, PqdsaPrivateKeyRaw};
+use crate::encoding::{AsDer, AsRawBytes, Pkcs8V1Der, PqdsaPrivateKeyRaw, PqdsaSeedRaw};
 use crate::error::{KeyRejected, Unspecified};
 use crate::pkcs8;
 use crate::pkcs8::{Document, Version};
@@ -160,10 +160,11 @@ impl PqdsaKeyPair {
     ///
     /// The seed should be produced from random entropy such as through [`crate::rand::fill`].
     /// However, for users requiring FIPS, the seed must be produced from
-    /// [`Self::generate`]. The [`Self::to_pkcs8v1`] method serializes the private key in seed form.
+    /// [`Self::generate`]. The [`Self::seed`] method returns the seed of a key pair, and the
+    /// [`Self::to_pkcs8v1`] method serializes the private key in seed form.
     /// AWS-LC keeps the seed in the internal representation when possible, but if [`PqdsaKeyPair`]
     /// is constructed from the expanded form (via [`Self::from_raw_private_key`]) the seed cannot
-    /// be obtained and [`Self::to_pkcs8v1`] will fail.
+    /// be obtained and both [`Self::seed`] and [`Self::to_pkcs8v1`] will fail.
     ///
     /// This method expands the seed into the full private key internally. The expanded private key
     /// can be retrieved via [`Self::private_key`] and serialized via
@@ -206,7 +207,8 @@ impl PqdsaKeyPair {
     /// This currently serializes the seed. If the seed is not available (for example when this
     /// [`PqdsaKeyPair`] was constructed from the expanded private key via
     /// [`Self::from_raw_private_key`]), serialization fails and this currently returns an error. A
-    /// future implementation may encode the expanded form of the key instead.
+    /// future implementation may encode the expanded form of the key instead. The seed itself is
+    /// returned by [`Self::seed`].
     ///
     /// # Errors
     /// Returns `Unspecified` if serialization fails.
@@ -216,6 +218,34 @@ impl PqdsaKeyPair {
                 .as_const()
                 .marshal_rfc5208_private_key(Version::V1)?,
         ))
+    }
+
+    /// Returns the seed that this key pair is derived from.
+    ///
+    /// The raw seed is the most compact representation of the private key, but it does not
+    /// identify the signing algorithm. To reconstruct this key pair, pass the same signing
+    /// algorithm and this seed to [`Self::from_seed`]. [`Self::to_pkcs8v1`] encodes both
+    /// the algorithm and the seed. Compromise of the seed is equivalent to compromise of the
+    /// private key.
+    ///
+    /// # Errors
+    /// Returns `Unspecified` if the seed is not available, for example when this
+    /// [`PqdsaKeyPair`] was constructed from the expanded private key via
+    /// [`Self::from_raw_private_key`].
+    pub fn seed(&self) -> Result<PqdsaSeedRaw<'static>, Unspecified> {
+        let seed_len = self.algorithm.0.id.seed_size_bytes();
+        let mut seed = vec![0u8; seed_len];
+        let result = self
+            .evp_pkey
+            .as_const()
+            .marshal_private_seed_to_buffer(&mut seed);
+        // Wrap first, so that the buffer is zeroized on failure too.
+        let seed = PqdsaSeedRaw::new(seed);
+        if result == Ok(seed_len) {
+            Ok(seed)
+        } else {
+            Err(Unspecified)
+        }
     }
 
     /// Deprecated alias for [`Self::to_pkcs8v1`].
@@ -682,6 +712,91 @@ mod tests {
                 kp.to_pkcs8().unwrap().as_ref(),
                 kp.to_pkcs8v1().unwrap().as_ref()
             );
+        }
+    }
+
+    // DER-encodes an element with the single-byte identifier `tag`.
+    fn der(tag: u8, contents: &[u8]) -> Vec<u8> {
+        let mut element = vec![tag];
+        if let Ok(len) = u8::try_from(contents.len()) {
+            if len >= 0x80 {
+                element.push(0x81);
+            }
+            element.push(len);
+        } else {
+            element.push(0x82);
+            element.extend_from_slice(&u16::try_from(contents.len()).unwrap().to_be_bytes());
+        }
+        element.extend_from_slice(contents);
+        element
+    }
+
+    // Returns the PKCS#8 v1 encoding of `kp` with the contents of its `privateKey` replaced.
+    fn pkcs8v1_with_private_key(kp: &PqdsaKeyPair, private_key: &[u8]) -> Vec<u8> {
+        let pkcs8 = kp.to_pkcs8v1().unwrap();
+        // The version and the AlgorithmIdentifier are the 16 bytes after the outer header.
+        let version_and_algorithm = &pkcs8.as_ref()[2..18];
+        der(
+            0x30,
+            &[version_and_algorithm, &der(0x04, private_key)].concat(),
+        )
+    }
+
+    #[test]
+    fn test_seed_roundtrip() {
+        for &alg in TEST_ALGORITHMS {
+            let kp = PqdsaKeyPair::generate(alg).unwrap();
+            let seed = kp.seed().unwrap();
+            assert_eq!(seed.as_ref().len(), alg.seed_len());
+
+            let from_seed = PqdsaKeyPair::from_seed(alg, seed.as_ref()).unwrap();
+            assert_eq!(kp.public_key().as_ref(), from_seed.public_key().as_ref());
+            assert_eq!(from_seed.seed().unwrap().as_ref(), seed.as_ref());
+
+            let pkcs8 = kp.to_pkcs8v1().unwrap();
+            let from_pkcs8 = PqdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref()).unwrap();
+            assert_eq!(from_pkcs8.seed().unwrap().as_ref(), seed.as_ref());
+        }
+    }
+
+    #[test]
+    fn test_seed_matches_pkcs8v1() {
+        for &alg in TEST_ALGORITHMS {
+            let kp = PqdsaKeyPair::generate(alg).unwrap();
+            let seed = kp.seed().unwrap();
+            let pkcs8 = kp.to_pkcs8v1().unwrap();
+            assert!(pkcs8.as_ref().ends_with(&der(0x80, seed.as_ref())));
+        }
+    }
+
+    #[test]
+    fn test_seed_unavailable_for_expanded_key() {
+        for &alg in TEST_ALGORITHMS {
+            let kp = PqdsaKeyPair::generate(alg).unwrap();
+            let raw = kp.private_key().as_raw_bytes().unwrap();
+
+            let from_raw = PqdsaKeyPair::from_raw_private_key(alg, raw.as_ref()).unwrap();
+            assert!(from_raw.seed().is_err());
+
+            let pkcs8 = pkcs8v1_with_private_key(&kp, &der(0x04, raw.as_ref()));
+            let from_pkcs8 = PqdsaKeyPair::from_pkcs8(alg, &pkcs8).unwrap();
+            assert_eq!(kp.public_key().as_ref(), from_pkcs8.public_key().as_ref());
+            assert!(from_pkcs8.seed().is_err());
+        }
+    }
+
+    // The `both` encoding holds the seed and the expanded private key.
+    #[test]
+    fn test_seed_available_for_pkcs8_with_both() {
+        for &alg in TEST_ALGORITHMS {
+            let kp = PqdsaKeyPair::generate(alg).unwrap();
+            let seed = kp.seed().unwrap();
+            let raw = kp.private_key().as_raw_bytes().unwrap();
+
+            let both = [der(0x04, seed.as_ref()), der(0x04, raw.as_ref())].concat();
+            let pkcs8 = pkcs8v1_with_private_key(&kp, &der(0x30, &both));
+            let from_pkcs8 = PqdsaKeyPair::from_pkcs8(alg, &pkcs8).unwrap();
+            assert_eq!(from_pkcs8.seed().unwrap().as_ref(), seed.as_ref());
         }
     }
 
