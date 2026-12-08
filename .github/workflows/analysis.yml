@@ -369,9 +369,11 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     container:
-      # bsan 9537ca3 (2026-11-02), including its matching Rust/Clang/LLVM toolchain.
+      # bsan 9311fdb (2026-12-05), including its matching Rust/Clang/LLVM toolchain.
       # Revalidate native instrumentation and test budgets before updating this pin.
-      image: ghcr.io/borrowsanitizer/bsan@sha256:80691864268b0bbc3e617ae3ddc6a49925d588cb5f6e48eef8e4afa026e9125a
+      # Prior pin (9537ca3) was garbage-collected upstream ("manifest unknown");
+      # if that recurs, re-pin to the digest of the current ghcr.io "latest" tag.
+      image: ghcr.io/borrowsanitizer/bsan@sha256:fded5250c2f0bbff7878ff3da895adb1f103d83b2b296c513f9d1519450c1325
       # The pilot peaked near 5 GiB RSS; allow headroom for runner variation.
       options: --init --cpus=4 --memory=8g --memory-swap=8g
     defaults:
