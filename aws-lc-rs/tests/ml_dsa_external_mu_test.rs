@@ -512,7 +512,7 @@ fn test_external_mu_accessors_and_debug() {
 
     assert!(format!("{:?}", MuContext::new(&verifier).unwrap()).contains("MuContext"));
 
-    // Copy/Clone
-    let copied = mu;
-    assert_eq!(copied.as_ref(), mu.as_ref());
+    // Clone
+    let cloned = mu.clone();
+    assert_eq!(cloned.as_ref(), mu.as_ref());
 }

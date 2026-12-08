@@ -117,7 +117,7 @@ pub const MU_LEN: usize = 64;
 /// [`PqdsaVerifier::verify_external_mu`](crate::signature::PqdsaVerifier::verify_external_mu)
 /// can reject a `mu` belonging to a different key. A value from [`Self::import_less_safe`]
 /// cannot carry that binding, and is checked only for algorithm and length.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct ExternalMu {
     /// Keep the FIPS 204 length invariant in the type so every `mu` passed to AWS-LC is
     /// exactly 64 bytes, whether derived locally or imported.
