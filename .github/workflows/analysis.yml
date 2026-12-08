@@ -110,6 +110,10 @@ jobs:
         run: cargo public-api diff --deny changed --deny removed "${BASE_SHA}..${HEAD_SHA}"
       - name: Perform API Diff (Published)
         if: matrix.diff_target == 'published'
+        # Informational only: diffs against the last crates.io release, which
+        # lags main whenever unreleased API changes are merged without a
+        # version bump. Failing here is expected drift, not a PR regression.
+        continue-on-error: true
         working-directory: ${{ matrix.crate_dir }}
         shell: bash
         run: |
