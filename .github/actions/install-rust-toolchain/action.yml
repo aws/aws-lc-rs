@@ -1,0 +1,26 @@
+name: Install Rust toolchain
+description: Install a rustup toolchain and set it as default, retrying on transient network failures.
+inputs:
+  toolchain:
+    description: Toolchain to install (e.g. stable, nightly, 1.71.0)
+    required: true
+  profile:
+    description: rustup toolchain profile
+    required: false
+    default: minimal
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain
+      uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
+      with:
+        timeout_minutes: 5
+        max_attempts: 5
+        retry_wait_seconds: 10
+        shell: bash
+        # nick-fields/retry runs bash without -e; without it a failed install is
+        # masked by `rustup default` succeeding on the runner's preinstalled toolchain.
+        command: |
+          set -e
+          rustup toolchain install ${{ inputs.toolchain }} --profile ${{ inputs.profile }} --no-self-update
+          rustup default ${{ inputs.toolchain }}
