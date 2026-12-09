@@ -342,24 +342,18 @@ impl TlsRecordOpeningKey {
             .open_within(nonce, aad.as_ref(), in_out, ciphertext_and_tag)
     }
 
-    /// Authenticates and decrypts ("opens") `in_ciphertext` into the separate
-    /// `out_plaintext` buffer, leaving `in_ciphertext` untouched.
+    /// Like [`Self::open_in_place`], but decrypts `in_ciphertext` into `out_plaintext`
+    /// and takes the authentication tag separately in `in_tag`. `out_plaintext` must be
+    /// exactly `in_ciphertext.len()` bytes and `in_tag` must be `self.algorithm().tag_len()` bytes.
     ///
-    /// This is the out-of-place counterpart to [`Self::open_in_place`], and the opening
-    /// counterpart to [`TlsRecordSealingKey::seal_out_of_place_scatter`].
-    ///
-    /// `aad` is the additional authenticated data (AAD), if any.
-    ///
-    /// On input, `in_ciphertext` must be the ciphertext. The tag must be provided in
-    /// `in_tag`.
-    ///
-    /// The `out_plaintext` length must match the provided `in_ciphertext`.
+    /// Extra ciphertext that [`TlsRecordSealingKey::seal_out_of_place_scatter`] wrote
+    /// ahead of the tag, such as TLS 1.3's inner content type, belongs at the end of
+    /// `in_ciphertext`.
     ///
     /// # Errors
-    /// `error::Unspecified` when ciphertext is invalid. In this case, `out_plaintext` may
-    /// have been overwritten in an unspecified way. A length mismatch between
-    /// `in_ciphertext` and `out_plaintext` is rejected before the AEAD runs, leaving
-    /// `out_plaintext` untouched.
+    /// If either length requirement above is not met, returns `error::Unspecified` without
+    /// modifying `out_plaintext`. On any other error, including authentication failure,
+    /// `out_plaintext` may have been overwritten.
     #[inline]
     #[allow(clippy::needless_pass_by_value)]
     pub fn open_separate_gather<A>(

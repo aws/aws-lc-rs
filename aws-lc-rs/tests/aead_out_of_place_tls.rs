@@ -111,6 +111,15 @@ fn a_sealed_record_decrypts_with_its_inner_content_type() {
 
         let mut record = ciphertext.clone();
         record.extend_from_slice(&extra_and_tag);
+
+        let (in_ciphertext, in_tag) = record.split_at(record.len() - alg.tag_len());
+        let mut out = vec![UNWRITTEN; in_ciphertext.len()];
+        opening_key(alg, protocol)
+            .open_separate_gather(nonce(3), Aad::from(aad), in_ciphertext, in_tag, &mut out)
+            .unwrap();
+        assert_eq!(out[..plaintext.len()], plaintext[..]);
+        assert_eq!(out[plaintext.len()], 23);
+
         let opened = opening_key(alg, protocol)
             .open_in_place(nonce(3), Aad::from(aad), &mut record)
             .unwrap();
@@ -334,7 +343,7 @@ fn a_refused_append_leaves_the_output_alone() {
     }
 }
 
-/// Seals `plaintext` with the TLS sealing key, returning the ciphertext and the tag.
+/// Returns `(ciphertext, tag)`.
 fn seal_record(
     alg: &'static Algorithm,
     protocol: TlsProtocolId,
@@ -376,7 +385,7 @@ fn opening_out_of_place_matches_in_place() {
 }
 
 #[test]
-fn opening_out_of_place_refuses_a_tampered_tag_and_scrubs_the_output() {
+fn opening_out_of_place_scrubs_the_output_on_a_tampered_tag_or_wrong_nonce() {
     for (alg, protocol) in MATRIX {
         let plaintext = pattern(256);
         let aad = [0x17u8, 0x03, 0x03, 0x01, 0x10];
@@ -390,18 +399,21 @@ fn opening_out_of_place_refuses_a_tampered_tag_and_scrubs_the_output() {
                 .is_err(),
             "a tampered tag must be refused"
         );
-        // EVP_AEAD_CTX_open_gather scrubs the output buffer on the way out so that a
-        // caller ignoring the return value cannot use unauthenticated plaintext.
         assert!(
             out.iter().all(|&b| b == 0),
             "a refused open must scrub the output buffer"
         );
 
-        // A wrong nonce must be refused too.
+        // Restore the tag; a wrong nonce must be refused too.
         tag[0] ^= 1;
+        out.fill(UNWRITTEN);
         assert!(opening_key(alg, protocol)
             .open_separate_gather(nonce(8), Aad::from(aad), &ciphertext, &tag, &mut out)
             .is_err());
+        assert!(
+            out.iter().all(|&b| b == 0),
+            "a wrong nonce must scrub the output buffer"
+        );
     }
 }
 
@@ -423,6 +435,22 @@ fn opening_out_of_place_refuses_wrong_buffer_lengths() {
         assert!(
             out.iter().all(|&b| b == UNWRITTEN),
             "a length mismatch is rejected before the AEAD runs"
+        );
+    }
+
+    for tag_len in [alg.tag_len() - 1, alg.tag_len() + 1] {
+        let mut bad_tag = tag.clone();
+        bad_tag.resize(tag_len, 0);
+        let mut out = vec![UNWRITTEN; ciphertext.len()];
+        assert!(
+            opening_key(alg, TlsProtocolId::TLS13)
+                .open_separate_gather(nonce(1), Aad::from(aad), &ciphertext, &bad_tag, &mut out)
+                .is_err(),
+            "a {tag_len}-byte tag should be refused"
+        );
+        assert!(
+            out.iter().all(|&b| b == UNWRITTEN),
+            "a tag length mismatch is rejected before the AEAD runs"
         );
     }
 }

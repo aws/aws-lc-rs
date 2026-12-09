@@ -699,7 +699,8 @@ impl hkdf::KeyType for &'static Algorithm {
 // * `UnboundKey`'s algorithm is one of:
 //   * `AES_128_GCM`
 //   * `AES_256_GCM`
-// * Use `open_in_place` or `open_within` only.
+// * Use `open_in_place`, `open_within`, `open_in_place_separate_tag`, or
+//   `open_separate_gather` only.
 pub struct LessSafeKey {
     key: UnboundKey,
 }
@@ -745,7 +746,9 @@ impl LessSafeKey {
     ///
     /// `nonce` must be unique for every use of the key to open data.
     // # FIPS
-    // This method must not be used.
+    // Use this method with one of the following algorithms:
+    // * `AES_128_GCM`
+    // * `AES_256_GCM`
     //
     /// # Errors
     /// `error::Unspecified` when ciphertext is invalid. In this case, `in_out` may
@@ -803,7 +806,11 @@ impl LessSafeKey {
     /// `in_tag`.
     ///
     /// The `out_plaintext` length must match the provided `in_ciphertext`.
-    ///
+    // # FIPS
+    // Use this method with one of the following algorithms:
+    // * `AES_128_GCM`
+    // * `AES_256_GCM`
+    //
     /// # Errors
     /// `error::Unspecified` when ciphertext is invalid. In this case, `out_plaintext` may
     /// have been overwritten in an unspecified way.

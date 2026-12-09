@@ -8,7 +8,7 @@ mod quic;
 
 use crate::aead::nonce_sequence::Counter64Builder;
 use crate::aead::{
-    Aad, BoundKey, Nonce, OpeningKey, RandomizedNonceKey, SealingKey, TlsProtocolId,
+    Aad, BoundKey, LessSafeKey, Nonce, OpeningKey, RandomizedNonceKey, SealingKey, TlsProtocolId,
     TlsRecordOpeningKey, TlsRecordSealingKey, UnboundKey, AES_128_GCM, AES_256_GCM,
     CHACHA20_POLY1305,
 };
@@ -184,6 +184,81 @@ randnonce_api!(
     &CHACHA20_POLY1305,
     &TEST_KEY_256_BIT[..],
     false
+);
+
+macro_rules! less_safe_key_api {
+    ($name:ident, $alg:expr, $key:expr, $open_expect:path) => {
+        #[test]
+        fn $name() {
+            let key = LessSafeKey::new(UnboundKey::new($alg, $key).unwrap());
+
+            let mut ciphertext = Vec::from(TEST_MESSAGE);
+            let tag = assert_fips_status_indicator!(
+                key.seal_in_place_separate_tag(
+                    Nonce::from(&TEST_NONCE_96_BIT),
+                    Aad::empty(),
+                    &mut ciphertext,
+                ),
+                FipsServiceStatus::NonApproved
+            )
+            .unwrap();
+
+            let mut out_plaintext = vec![0u8; ciphertext.len()];
+            assert_fips_status_indicator!(
+                key.open_separate_gather(
+                    Nonce::from(&TEST_NONCE_96_BIT),
+                    Aad::empty(),
+                    &ciphertext,
+                    tag.as_ref(),
+                    &mut out_plaintext,
+                ),
+                $open_expect
+            )
+            .unwrap();
+            assert_eq!(out_plaintext, TEST_MESSAGE);
+
+            let mut in_out = ciphertext.clone();
+            let plaintext = assert_fips_status_indicator!(
+                key.open_in_place_separate_tag(
+                    Nonce::from(&TEST_NONCE_96_BIT),
+                    Aad::empty(),
+                    tag.as_ref(),
+                    &mut in_out,
+                ),
+                $open_expect
+            )
+            .unwrap();
+            assert_eq!(plaintext, TEST_MESSAGE);
+
+            let mut in_out = ciphertext;
+            in_out.extend_from_slice(tag.as_ref());
+            let plaintext = assert_fips_status_indicator!(
+                key.open_in_place(Nonce::from(&TEST_NONCE_96_BIT), Aad::empty(), &mut in_out),
+                $open_expect
+            )
+            .unwrap();
+            assert_eq!(plaintext, TEST_MESSAGE);
+        }
+    };
+}
+
+less_safe_key_api!(
+    aes_gcm_128_less_safe_key_api,
+    &AES_128_GCM,
+    &TEST_KEY_128_BIT[..],
+    FipsServiceStatus::Approved
+);
+less_safe_key_api!(
+    aes_gcm_256_less_safe_key_api,
+    &AES_256_GCM,
+    &TEST_KEY_256_BIT[..],
+    FipsServiceStatus::Approved
+);
+less_safe_key_api!(
+    chacha20_poly1305_less_safe_key_api,
+    &CHACHA20_POLY1305,
+    &TEST_KEY_256_BIT[..],
+    FipsServiceStatus::NonApproved
 );
 
 macro_rules! tls_nonce_api {
