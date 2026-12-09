@@ -137,8 +137,8 @@ impl UnboundKey {
     ) -> Result<(), Unspecified> {
         self.check_per_nonce_max_bytes(in_ciphertext_len)?;
 
-        // ensure that the lengths match
-        if in_ciphertext_len != out_plaintext_len {
+        // Checked here because the AEAD's error path would zero `out_plaintext`.
+        if in_ciphertext_len != out_plaintext_len || in_tag.len() != self.algorithm().tag_len() {
             return Err(Unspecified);
         }
 
