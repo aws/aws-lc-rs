@@ -7,11 +7,9 @@
 /// be efficiently passed by value and returned by value (i.e. in registers),
 /// and which meets the alignment requirements of `u32` and `u64` (at least)
 /// for the target.
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Copy, Clone)]
-pub(crate) struct Block {
-    subblocks: [u64; 2],
-}
+pub(crate) struct Block([u8; BLOCK_LEN]);
 
 /// Block length
 pub(crate) const BLOCK_LEN: usize = 16;
@@ -19,30 +17,28 @@ pub(crate) const BLOCK_LEN: usize = 16;
 impl Block {
     #[inline]
     pub(crate) fn zero() -> Self {
-        Self { subblocks: [0, 0] }
+        Self([0; BLOCK_LEN])
     }
 }
 
 impl From<[u8; BLOCK_LEN]> for Block {
     #[inline]
     fn from(bytes: [u8; BLOCK_LEN]) -> Self {
-        unsafe { core::mem::transmute(bytes) }
+        Self(bytes)
     }
 }
 
 impl AsRef<[u8; BLOCK_LEN]> for Block {
-    #[allow(clippy::transmute_ptr_to_ptr)]
     #[inline]
     fn as_ref(&self) -> &[u8; BLOCK_LEN] {
-        unsafe { core::mem::transmute(self) }
+        &self.0
     }
 }
 
 impl AsMut<[u8; BLOCK_LEN]> for Block {
-    #[allow(clippy::transmute_ptr_to_ptr)]
     #[inline]
     fn as_mut(&mut self) -> &mut [u8; BLOCK_LEN] {
-        unsafe { core::mem::transmute(self) }
+        &mut self.0
     }
 }
 
