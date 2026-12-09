@@ -100,7 +100,6 @@ use crate::error::Unspecified;
 use crate::fips::indicator_check;
 use crate::ptr::{ConstPointer, LcPtr};
 use crate::{constant_time, rand};
-use core::mem::MaybeUninit;
 use core::ptr::null_mut;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -411,18 +410,14 @@ pub(crate) fn internal_sign<'in_out>(
     ctx: &mut Context,
     output: &'in_out mut [u8],
 ) -> Result<&'in_out mut [u8], Unspecified> {
-    let mut out_len = MaybeUninit::<usize>::uninit();
+    let mut out_len: usize = 0;
 
     if 1 != indicator_check!(unsafe {
-        CMAC_Final(
-            ctx.key.ctx.as_mut_ptr(),
-            output.as_mut_ptr(),
-            out_len.as_mut_ptr(),
-        )
+        CMAC_Final(ctx.key.ctx.as_mut_ptr(), output.as_mut_ptr(), &mut out_len)
     }) {
         return Err(Unspecified);
     }
-    let actual_len = unsafe { out_len.assume_init() };
+    let actual_len = out_len;
 
     // This indicates a memory corruption.
     debug_assert!(
