@@ -852,6 +852,16 @@ fn get_builder(prefix: &Option<String>, manifest_dir: &Path, out_dir: &Path) -> 
         );
     }
 
+    if is_no_asm() {
+        let opt_level = cargo_env("OPT_LEVEL");
+        assert!(
+            no_asm_allowed(&opt_level),
+            "{}=1 requires Cargo opt-level 0, s, or z (got {opt_level})",
+            crate_env_var_name("NO_ASM")
+        );
+        emit_warning("Disabling assembly code usage.");
+    }
+
     if is_fips_build() {
         return cmake_builder_builder();
     }
@@ -1054,6 +1064,10 @@ fn is_external_bindgen_requested() -> Option<bool> {
 
 fn is_no_asm() -> bool {
     unsafe { SYS_NO_ASM }
+}
+
+fn no_asm_allowed(opt_level: &str) -> bool {
+    matches!(opt_level, "0" | "s" | "z")
 }
 
 pub(crate) fn is_small() -> bool {
@@ -1959,6 +1973,16 @@ const COPYRIGHT: &str = r"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_asm_is_allowed_only_for_unoptimized_or_size_optimized_builds() {
+        for opt_level in ["0", "s", "z"] {
+            assert!(no_asm_allowed(opt_level), "opt-level {opt_level}");
+        }
+        for opt_level in ["1", "2", "3"] {
+            assert!(!no_asm_allowed(opt_level), "opt-level {opt_level}");
+        }
+    }
 
     #[test]
     fn include_directory_merge_preserves_earlier_headers_and_empty_directories() {

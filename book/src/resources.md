@@ -74,11 +74,15 @@ The target-specific variant takes precedence when both are set.
   When set to `1`, forces the build to use pure C implementations for all cryptographic
   operations instead of optimized assembly.
 
-  > **Note**: When using the CMake builder, this option is only available when `OPT_LEVEL = "0"`.
-  > When using the `cc` crate builder, this option is available for optimization levels 0, 1, and 2.
+  Both builders allow this option only at Cargo `opt-level` `0`, `"s"`, or `"z"`.
+  Optimizing for size does not by itself disable assembly.
+
+  > **Compatibility:** The `cc` builder previously accepted `AWS_LC_SYS_NO_ASM=1` at `opt-level` `1` or `2`.
+  > To keep either level, unset `AWS_LC_SYS_NO_ASM`. To keep assembly disabled, use `0`, `"s"`, or `"z"`.
 
   > **WARNING**: Performance on most platforms is extremely limited by this option. Certain security
   > properties, such as resistance to timing attacks, can only be provided when assembly code is used.
+  > For FIPS deployments, check whether the no-assembly configuration is covered by the applicable security policy.
 
 * **`AWS_LC_SYS_PREBUILT_NASM`**
 

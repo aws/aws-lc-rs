@@ -251,38 +251,25 @@ impl CcBuilder {
             build_options.push(BuildOption::define("_DARWIN_C_SOURCE", "1"));
         }
 
-        let opt_level = cargo_env("OPT_LEVEL");
-        match opt_level.as_str() {
-            "0" | "1" | "2" => {
-                if is_no_asm() {
-                    emit_warning("AWS_LC_SYS_NO_ASM found. Disabling assembly code usage.");
-                    build_options.push(BuildOption::define("OPENSSL_NO_ASM", "1"));
-                }
-            }
-            _ => {
-                assert!(
-                    !is_no_asm(),
-                    "AWS_LC_SYS_NO_ASM only allowed for debug builds!"
-                );
-                if !is_cl_like {
-                    let path_str = if do_quote_paths {
-                        format!("\"{}\"", self.manifest_dir.display())
-                    } else {
-                        format!("{}", self.manifest_dir.display())
-                    };
+        if !is_cl_like && !matches!(cargo_env("OPT_LEVEL").as_str(), "0" | "1" | "2") {
+            let path_str = if do_quote_paths {
+                format!("\"{}\"", self.manifest_dir.display())
+            } else {
+                format!("{}", self.manifest_dir.display())
+            };
 
-                    let flag = format!("-ffile-prefix-map={path_str}=");
-                    if let Ok(true) = cc_build.is_flag_supported(&flag) {
-                        emit_warning(format!("Using flag: {flag}"));
-                        build_options.push(BuildOption::flag(&flag));
-                    } else {
-                        emit_warning("NOTICE: Build environment source paths might be visible in release binary.");
-                        let flag = format!("-fdebug-prefix-map={path_str}=");
-                        if let Ok(true) = cc_build.is_flag_supported(&flag) {
-                            emit_warning(format!("Using flag: {flag}"));
-                            build_options.push(BuildOption::flag(&flag));
-                        }
-                    }
+            let flag = format!("-ffile-prefix-map={path_str}=");
+            if let Ok(true) = cc_build.is_flag_supported(&flag) {
+                emit_warning(format!("Using flag: {flag}"));
+                build_options.push(BuildOption::flag(&flag));
+            } else {
+                emit_warning(
+                    "NOTICE: Build environment source paths might be visible in release binary.",
+                );
+                let flag = format!("-fdebug-prefix-map={path_str}=");
+                if let Ok(true) = cc_build.is_flag_supported(&flag) {
+                    emit_warning(format!("Using flag: {flag}"));
+                    build_options.push(BuildOption::flag(&flag));
                 }
             }
         }
@@ -390,6 +377,9 @@ impl CcBuilder {
         export_crate_overrides();
 
         let mut cc_build = self.create_builder();
+        if is_no_asm() {
+            cc_build.define("OPENSSL_NO_ASM", "1");
+        }
         let (_, build_options) = self.collect_universal_build_options(&cc_build, false);
         for option in build_options {
             option.apply_cc(&mut cc_build);

@@ -286,12 +286,10 @@ impl CmakeBuilder {
         }
 
         if is_no_asm() {
-            let opt_level = cargo_env("OPT_LEVEL");
-            if opt_level == "0" {
-                cmake_cfg.define("OPENSSL_NO_ASM", "1");
-            } else {
-                panic!("AWS_LC_SYS_NO_ASM only allowed for debug builds!")
-            }
+            cmake_cfg.define("OPENSSL_NO_ASM", "1");
+        } else {
+            // Forget a previous opt-in without overriding the toolchain's default.
+            cmake_cfg.configure_arg("-UOPENSSL_NO_ASM");
         }
 
         // Always set these cache entries (ON/OFF, flags/empty): the CMake cache in

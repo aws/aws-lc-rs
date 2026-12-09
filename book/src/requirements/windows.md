@@ -112,8 +112,8 @@ that the NASM objects newly built from source match the NASM objects currently i
 ### No-assembly build
 
 It is possible to avoid the NASM requirement by setting the `AWS_LC_SYS_NO_ASM`/`AWS_LC_FIPS_SYS_NO_ASM` environment
-variables. However, this severely impacts performance and can only be used for un-optimized/debug builds. See the
-notes in our [troubleshooting section](../resources.md#build-environment-variables).
+variables. This severely impacts performance. See [Assembly and Optimization](../resources.md#assembly-and-optimization)
+for the supported optimization levels and security considerations.
 
 ## Go
 
