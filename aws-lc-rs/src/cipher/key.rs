@@ -173,9 +173,9 @@ impl SymmetricCipherKey {
         }
         let key: &[u8; 8] = key_bytes.try_into().expect("length already checked");
         let ks = Self::des_key_schedule(key);
-        let zero = MaybeUninit::<DES_key_schedule>::zeroed();
+        let zero = DES_key_schedule::default();
         Ok(SymmetricCipherKey::Des {
-            key: DesKey(unsafe { [ks, zero.assume_init(), zero.assume_init()] }),
+            key: DesKey([ks, zero, zero]),
         })
     }
 
