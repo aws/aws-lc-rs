@@ -18,6 +18,10 @@ env:
   RUST_NIGHTLY_TOOLCHAIN: nightly
   DEBIAN_FRONTEND: noninteractive
 
+# macOS runners are the scarcest shared resource, so pull requests skip some
+# macOS jobs (see the `github.event_name == 'pull_request'` exclude entries).
+# Pushes to main run the full matrix.
+
 permissions:
   contents: read
 
@@ -43,6 +47,34 @@ jobs:
           - --no-default-features --features fips,ring-io,unstable
           - --no-default-features --features fips,ring-sig-verify,unstable
           - --no-default-features --features fips,alloc,unstable
+        # Feature combinations are platform-independent; macOS gets a subset.
+        exclude:
+          - os: &pr-arm ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            args: --release --all-targets --features fips,unstable,legacy-des
+          - os: *pr-arm
+            args: --release --all-targets --features fips,legacy-des
+          - os: *pr-arm
+            args: --no-default-features --features fips,unstable
+          - os: *pr-arm
+            args: --no-default-features --features fips,ring-io,unstable
+          - os: *pr-arm
+            args: --no-default-features --features fips,ring-sig-verify,unstable
+          - os: *pr-arm
+            args: --no-default-features --features fips,alloc,unstable
+          - os: &pr-intel ${{ github.event_name == 'pull_request' && 'macos-15-intel' || '' }}
+            args: --release --all-targets --features fips,unstable,legacy-des
+          - os: *pr-intel
+            args: --release --all-targets --features fips,legacy-des
+          - os: *pr-intel
+            args: --profile release-lto --all-targets --features fips,unstable
+          - os: *pr-intel
+            args: --no-default-features --features fips,unstable
+          - os: *pr-intel
+            args: --no-default-features --features fips,ring-io,unstable
+          - os: *pr-intel
+            args: --no-default-features --features fips,ring-sig-verify,unstable
+          - os: *pr-intel
+            args: --no-default-features --features fips,alloc,unstable
     steps:
       - uses: actions/checkout@v7
         with:

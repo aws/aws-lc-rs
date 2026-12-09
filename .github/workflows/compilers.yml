@@ -31,6 +31,10 @@ env:
   #     ubuntu:20.04 containers used here.)
   CURL_RETRY_FLAGS: "-fL --retry 5 --retry-delay 5"
 
+# macOS runners are the scarcest shared resource, so pull requests skip some
+# macOS jobs (see the `github.event_name == 'pull_request'` exclude entries).
+# Pushes to main run the full matrix.
+
 permissions:
   contents: read
 
@@ -403,6 +407,7 @@ jobs:
             cmake: 0
           - os: windows-11-arm
             cmake: 0
+          - os: ${{ github.event_name == 'pull_request' && 'macos-15-intel' || '' }}
     steps:
       - uses: actions/checkout@v7
         with:

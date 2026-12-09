@@ -27,6 +27,10 @@ on:
 env:
   RUST_BACKTRACE: 1
 
+# macOS runners are the scarcest shared resource, so pull requests skip some
+# macOS jobs (see the `github.event_name == 'pull_request'` exclude entries).
+# Pushes to main run the full matrix.
+
 permissions:
   contents: read
 
@@ -62,6 +66,8 @@ jobs:
         # Cover both Apple architectures.
         os: [ ubuntu-latest, macos-15-intel, macos-latest ]
         aws_lc_ref: ${{ fromJSON(needs.setup.outputs.refs) }}
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-15-intel' || '' }}
     steps:
       - name: Checkout AWS-LC (${{ matrix.aws_lc_ref }})
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -276,6 +282,8 @@ jobs:
             cargo_args: "-p aws-lc-rs --no-default-features --features fips --lib"
             cargo_cmd: "test"
             link_fixtures: true
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-15-intel' || '' }}
     steps:
       # Do not initialize the aws-lc submodule, then remove its working tree
       # outright; that makes fallback-to-source a hard failure instead of a
@@ -632,6 +640,10 @@ jobs:
       matrix:
         os: [ ubuntu-latest, macos-15-intel, macos-latest ]
         aws_lc_ref: ${{ fromJSON(needs.setup.outputs.refs) }}
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-15-intel' || '' }}
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            aws_lc_ref: main
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -750,6 +762,10 @@ jobs:
             mechanism: openssl_dir
           - name: "pkg-config"
             mechanism: pkgconfig
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-15-intel' || '' }}
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            aws_lc_ref: main
     steps:
       # Do not initialize the aws-lc submodule (see test-fips-unix): a missed
       # detection cannot fall through to a source build.

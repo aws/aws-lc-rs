@@ -14,6 +14,10 @@ concurrency:
 env:
   RUST_BACKTRACE: 1
 
+# macOS runners are the scarcest shared resource, so pull requests skip some
+# macOS jobs (see the `github.event_name == 'pull_request'` exclude entries).
+# Pushes to main run the full matrix.
+
 permissions:
   contents: read
 
@@ -43,6 +47,15 @@ jobs:
             target: aarch64-apple-darwin
           - host: windows-latest
             target: aarch64-apple-darwin
+        exclude:
+          - host: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            target: x86_64-pc-windows-gnu
+          - host: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            target: x86_64-unknown-linux-gnu
+          - host: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            target: aarch64-unknown-linux-gnu
+          - host: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            target: arm-unknown-linux-gnueabihf
     steps:
       - name: Install NASM
         if: contains(matrix.target, 'x86_64')

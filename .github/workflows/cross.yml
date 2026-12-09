@@ -18,6 +18,10 @@ env:
   RUST_NIGHTLY_TOOLCHAIN: nightly
   DEBIAN_FRONTEND: noninteractive
 
+# macOS runners are the scarcest shared resource, so pull requests skip some
+# macOS jobs (see the `github.event_name == 'pull_request'` exclude entries).
+# Pushes to main run the full matrix.
+
 permissions:
   contents: read
 
@@ -409,6 +413,12 @@ jobs:
         crt_static:
           - "0"
           - "1"
+        exclude:
+          - host: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            target: "aarch64-pc-windows-msvc"
+          - host: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            target: "x86_64-pc-windows-msvc"
+            crt_static: "1"
     steps:
       - name: Install build dependencies
         if: matrix.host == 'ubuntu-latest'

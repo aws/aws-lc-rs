@@ -12,6 +12,10 @@ on:
 env:
   RUST_BACKTRACE: 1
 
+# macOS runners are the scarcest shared resource, so pull requests skip some
+# macOS jobs (see the `github.event_name == 'pull_request'` exclude entries).
+# Pushes to main run the full matrix.
+
 permissions:
   contents: read
 
@@ -39,9 +43,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-15-intel covers x86_64; macos-latest is arm64. Keep both so the
-        # system-library path is exercised on both Apple architectures.
+        # macos-15-intel covers x86_64; macos-latest is arm64. Both run on
+        # push to main; pull requests run arm64 only.
         os: [ ubuntu-latest, macos-15-intel, macos-latest ]
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-15-intel' || '' }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -247,8 +253,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-15-intel covers x86_64; macos-latest is arm64. Keep both so the
-        # system-library path is exercised on both Apple architectures.
+        # macos-15-intel covers x86_64; macos-latest is arm64. Both run on
+        # push to main; pull requests run arm64 only.
         os: [ ubuntu-latest, macos-15-intel, macos-latest ]
         config:
           - name: "aws-lc-rs, static"
@@ -282,6 +288,8 @@ jobs:
             static: "1"
             cargo_args: "-p aws-lc-rs --features aws-lc-sys/ssl --lib"
             cargo_cmd: "test"
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-15-intel' || '' }}
 
     steps:
       # Intentionally do NOT initialize the aws-lc/ submodule, then remove its
@@ -789,6 +797,8 @@ jobs:
             config:
               name: "OPENSSL_DIR (shared AWS-LC dist package cohabiting with OpenSSL)"
               mechanism: openssl_dir_cohabiting_shared
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-15-intel' || '' }}
     steps:
       # No submodule: a missed detection cannot fall through to a source build.
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0

@@ -18,6 +18,10 @@ env:
   RUST_NIGHTLY_TOOLCHAIN: nightly
   DEBIAN_FRONTEND: noninteractive
 
+# macOS runners are the scarcest shared resource, so pull requests skip some
+# macOS jobs (see the `github.event_name == 'pull_request'` exclude entries).
+# Pushes to main run the full matrix.
+
 permissions:
   contents: read
 
@@ -30,6 +34,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ ubuntu-latest, macos-15-intel, macos-latest ]
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-15-intel' || '' }}
     env:
       GIT_CLONE_PROTECTION_ACTIVE: false
     steps:
@@ -54,6 +60,8 @@ jobs:
       matrix:
         os: [ ubuntu-latest, macos-15-intel, macos-latest ]
         latest: [ 0, 1 ]
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-15-intel' || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -160,6 +168,7 @@ jobs:
           - { os: windows-latest, features: aws-lc-rs-fips, linkage: dynamic }
           - { os: windows-latest, features: aws-lc-fips-sys, linkage: dynamic }
           - { os: windows-latest, features: aws-lc-fips-sys-ssl, linkage: dynamic }
+          - os: ${{ github.event_name == 'pull_request' && 'macos-15-intel' || '' }}
         include:
           # MinGW dynamic builds produce `lib*.dll.a` import libraries;
           # exercise the exported artifact-path metadata on windows-gnu.
@@ -263,6 +272,8 @@ jobs:
         crate: [ aws-lc-sys, aws-lc-fips-sys ]
         args:
           - publish --dry-run
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-15-intel' || '' }}
     steps:
       - uses: actions/setup-go@v7
         with:
@@ -376,6 +387,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ ubuntu-latest, macos-15-intel, macos-latest, windows-latest ]
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-15-intel' || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
