@@ -870,10 +870,10 @@ mod tests {
     use crate::test::from_hex;
     use paste::*;
 
-    // Complementary fills so a stray write matching one canary is caught by
-    // the other. Refilled immediately before each update/finish so a prior
-    // call's (legal) write into a larger slice cannot be mistaken for an
-    // overrun of a later, shorter one.
+    // Complementary fills; every case runs with both so a stray write matching
+    // one canary is caught by the other. Refilled immediately before each
+    // update/finish so a prior call's (legal) write into a larger slice cannot
+    // be mistaken for an overrun of a later, shorter one.
     const OUTPUT_CANARIES: [u8; 2] = [0xAA, 0x55];
 
     fn assert_no_write_past(output: &[u8], slice_start: usize, slice_end: usize, canary: u8) {
@@ -1224,18 +1224,16 @@ mod tests {
                         let key = UnboundCipherKey::new(alg, &key).unwrap();
                         StreamingDecryptingKey::$constructor(key, decryption_ctx).unwrap()
                     };
-                    // Alternate complementary canaries across the (n, step)
-                    // grid so both fills are exercised without doubling the
-                    // already-expensive AES-128 x AES-256 matrix.
                     run_step_matrix(|n, step| {
-                        let canary = OUTPUT_CANARIES[(n + step) % OUTPUT_CANARIES.len()];
-                        $helper(
-                            encrypting_key_creator,
-                            decrypting_key_creator,
-                            n,
-                            step,
-                            canary,
-                        );
+                        for canary in OUTPUT_CANARIES {
+                            $helper(
+                                encrypting_key_creator,
+                                decrypting_key_creator,
+                                n,
+                                step,
+                                canary,
+                            );
+                        }
                     });
                 }
             }
@@ -1417,27 +1415,28 @@ mod tests {
                 let iv = from_hex($iv).unwrap();
 
                 for step in ($from_step..=$to_step) {
-                    let ec = EncryptionContext::Iv128(
-                        FixedLength::<IV_LEN_128_BIT>::try_from(iv.as_slice()).unwrap(),
-                    );
+                    for canary in OUTPUT_CANARIES {
+                        let ec = EncryptionContext::Iv128(
+                            FixedLength::<IV_LEN_128_BIT>::try_from(iv.as_slice()).unwrap(),
+                        );
 
-                    let unbound_key = UnboundCipherKey::new($alg, &key).unwrap();
+                        let unbound_key = UnboundCipherKey::new($alg, &key).unwrap();
 
-                    let encrypting_key =
-                        StreamingEncryptingKey::new(unbound_key, $mode, ec).unwrap();
+                        let encrypting_key =
+                            StreamingEncryptingKey::new(unbound_key, $mode, ec).unwrap();
 
-                    let (ciphertext, decrypt_ctx) =
-                        step_encrypt(encrypting_key, &input, step, OUTPUT_CANARIES[0]);
+                        let (ciphertext, decrypt_ctx) =
+                            step_encrypt(encrypting_key, &input, step, canary);
 
-                    assert_eq!(expected_ciphertext.as_slice(), ciphertext.as_ref());
+                        assert_eq!(expected_ciphertext.as_slice(), ciphertext.as_ref());
 
-                    let unbound_key2 = UnboundCipherKey::new($alg, &key).unwrap();
-                    let decrypting_key =
-                        StreamingDecryptingKey::new(unbound_key2, $mode, decrypt_ctx).unwrap();
+                        let unbound_key2 = UnboundCipherKey::new($alg, &key).unwrap();
+                        let decrypting_key =
+                            StreamingDecryptingKey::new(unbound_key2, $mode, decrypt_ctx).unwrap();
 
-                    let plaintext =
-                        step_decrypt(decrypting_key, &ciphertext, step, OUTPUT_CANARIES[1]);
-                    assert_eq!(input.as_slice(), plaintext.as_ref());
+                        let plaintext = step_decrypt(decrypting_key, &ciphertext, step, canary);
+                        assert_eq!(input.as_slice(), plaintext.as_ref());
+                    }
                 }
             }
         };
@@ -1449,24 +1448,28 @@ mod tests {
                 let expected_ciphertext = from_hex($ciphertext).unwrap();
 
                 for step in ($from_step..=$to_step) {
-                    let unbound_key = UnboundCipherKey::new($alg, &key).unwrap();
+                    for canary in OUTPUT_CANARIES {
+                        let unbound_key = UnboundCipherKey::new($alg, &key).unwrap();
 
-                    let encrypting_key =
-                        StreamingEncryptingKey::new(unbound_key, $mode, EncryptionContext::None)
-                            .unwrap();
+                        let encrypting_key = StreamingEncryptingKey::new(
+                            unbound_key,
+                            $mode,
+                            EncryptionContext::None,
+                        )
+                        .unwrap();
 
-                    let (ciphertext, decrypt_ctx) =
-                        step_encrypt(encrypting_key, &input, step, OUTPUT_CANARIES[0]);
+                        let (ciphertext, decrypt_ctx) =
+                            step_encrypt(encrypting_key, &input, step, canary);
 
-                    assert_eq!(expected_ciphertext.as_slice(), ciphertext.as_ref());
+                        assert_eq!(expected_ciphertext.as_slice(), ciphertext.as_ref());
 
-                    let unbound_key2 = UnboundCipherKey::new($alg, &key).unwrap();
-                    let decrypting_key =
-                        StreamingDecryptingKey::new(unbound_key2, $mode, decrypt_ctx).unwrap();
+                        let unbound_key2 = UnboundCipherKey::new($alg, &key).unwrap();
+                        let decrypting_key =
+                            StreamingDecryptingKey::new(unbound_key2, $mode, decrypt_ctx).unwrap();
 
-                    let plaintext =
-                        step_decrypt(decrypting_key, &ciphertext, step, OUTPUT_CANARIES[1]);
-                    assert_eq!(input.as_slice(), plaintext.as_ref());
+                        let plaintext = step_decrypt(decrypting_key, &ciphertext, step, canary);
+                        assert_eq!(input.as_slice(), plaintext.as_ref());
+                    }
                 }
             }
         };
