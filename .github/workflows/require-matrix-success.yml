@@ -1,0 +1,29 @@
+name: Require matrix success
+
+on:
+  workflow_call:
+    inputs:
+      results:
+        description: JSON array of directly needed job results
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  verify:
+    # The caller's `always()` does not apply to this job. The default
+    # `success()` check could skip it when a job the caller needs fails or the
+    # run is cancelled, and a skipped required check counts as passing.
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all needed jobs to succeed
+        shell: bash
+        env:
+          RESULTS: ${{ inputs.results }}
+        run: |
+          jq -ne --arg results "$RESULTS" '
+            ($results | try fromjson catch null) |
+            type == "array" and length > 0 and all(.[]; . == "success")
+          '

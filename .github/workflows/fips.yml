@@ -147,3 +147,11 @@ jobs:
           go-version: '>=1.18'
       - name: Run assert script
         run: ./scripts/tests/assert_cpu_jitter_entropy.rs
+
+  pr-matrix-gate:
+    name: fips PR matrix
+    if: always() && github.repository_owner == 'aws' && github.event_name == 'pull_request'
+    needs: fips-test
+    uses: ./.github/workflows/require-matrix-success.yml
+    with:
+      results: ${{ toJSON(needs.*.result) }}

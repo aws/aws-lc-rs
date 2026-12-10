@@ -810,3 +810,11 @@ jobs:
             echo '::error::FIPS verification did not run on the auto-detected FIPS path.'
             exit 1
           fi
+
+  pr-matrix-gate:
+    name: system-lib-tests-fips PR matrix
+    if: always() && github.repository_owner == 'aws' && github.event_name == 'pull_request'
+    needs: [build-fips-unix, test-fips-unix, reject-nonfips-unix, test-autodetect-fips-unix]
+    uses: ./.github/workflows/require-matrix-success.yml
+    with:
+      results: ${{ toJSON(needs.*.result) }}

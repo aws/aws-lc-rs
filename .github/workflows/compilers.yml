@@ -417,3 +417,11 @@ jobs:
           AWS_LC_SYS_PREBUILT_NASM: 1
           AWS_LC_SYS_C_STD: ${{ matrix.c_std }}
         run: cargo test --all-targets --features unstable
+
+  pr-matrix-gate:
+    name: compilers PR matrix
+    if: always() && github.repository_owner == 'aws' && github.event_name == 'pull_request'
+    needs: aws-lc-rs-c-std-test
+    uses: ./.github/workflows/require-matrix-success.yml
+    with:
+      results: ${{ toJSON(needs.*.result) }}

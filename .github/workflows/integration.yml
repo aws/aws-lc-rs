@@ -427,3 +427,16 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         working-directory: ./aws-lc-rs
         run: cargo +1.71.0 check --locked --features fips
+
+  pr-matrix-gate:
+    name: integration PR matrix
+    if: always() && github.repository_owner == 'aws' && github.event_name == 'pull_request'
+    needs:
+      - s2n-quic-integration
+      - rustls-integration
+      - links-crate-tests
+      - publish-dry-run-sys-crates
+      - msrv
+    uses: ./.github/workflows/require-matrix-success.yml
+    with:
+      results: ${{ toJSON(needs.*.result) }}

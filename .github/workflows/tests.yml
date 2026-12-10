@@ -1383,3 +1383,24 @@ jobs:
         name: Run cargo test (FIPS, regenerated bindings)
         shell: bash
         run: cargo -Zcodegen-backend --config 'profile.dev.codegen-backend="cranelift"' test -p aws-lc-rs --no-default-features --features fips --tests
+
+  pr-matrix-gate:
+    name: tests PR matrix
+    if: always() && github.repository_owner == 'aws' && github.event_name == 'pull_request'
+    needs:
+      - aws-lc-rs-test
+      - aws-lc-sys-link-test
+      - bindgen-test
+      - build-env-static-test
+      - build-env-external-bindgen-test
+      - build-env-fips-static-test
+      - build-env-no-asm-test
+      - build-env-fips-no-asm-test
+      - build-env-fips-external-bindgen-test
+      - careful
+      - source-path-has-spaces
+      - cmake-source-path-has-spaces
+      - cranelift-bindgen-test
+    uses: ./.github/workflows/require-matrix-success.yml
+    with:
+      results: ${{ toJSON(needs.*.result) }}

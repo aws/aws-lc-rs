@@ -1013,3 +1013,11 @@ jobs:
             echo '::error::Build failed, but not with the expected USE_SYSTEM=1 error.'
             exit 1
           fi
+
+  pr-matrix-gate:
+    name: system-lib-tests PR matrix
+    if: always() && github.repository_owner == 'aws' && github.event_name == 'pull_request'
+    needs: [build-aws-lc-unix, test-unix, test-autodetect-unix]
+    uses: ./.github/workflows/require-matrix-success.yml
+    with:
+      results: ${{ toJSON(needs.*.result) }}

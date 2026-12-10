@@ -809,3 +809,11 @@ jobs:
         run: cargo build --verbose --release -p aws-lc-rs
       - name: Test
         run: cargo test --verbose -p aws-lc-rs
+
+  pr-matrix-gate:
+    name: cross PR matrix
+    if: always() && github.repository_owner == 'aws' && github.event_name == 'pull_request'
+    needs: cargo-xwin
+    uses: ./.github/workflows/require-matrix-success.yml
+    with:
+      results: ${{ toJSON(needs.*.result) }}
