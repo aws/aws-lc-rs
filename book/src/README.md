@@ -6,7 +6,7 @@
 
 **[aws-lc-rs]** is a cryptographic library using AWS Libcrypto ([AWS-LC])
 for its cryptographic operations. This library strives to be API-compatible with the popular Rust library
-named [ring](https://github.com/briansmith/ring) ([v0.16](https://docs.rs/ring/0.16.20/ring/index.html)).
+named [ring](https://github.com/briansmith/ring) ([v0.17](https://docs.rs/ring/0.17.14/ring/index.html)).
 It uses one of our auto-generated Foreign Function Interface (FFI) crates
 (either **[aws-lc-sys]** or **[aws-lc-fips-sys]**) for binding to AWS-LC for the cryptographic implementations.
 
@@ -16,7 +16,7 @@ Rust developers increasingly need to deploy applications that meet US and Canadi
 requirements. We evaluated how to deliver FIPS validated cryptography in idiomatic and performant Rust, built around our
 AWS-LC offering. We found that the popular ring library fulfilled much of the cryptographic needs in the Rust
 community, but it did not meet the needs of developers with FIPS requirements. Our intention is to contribute a drop-in
-replacement for ring that provides FIPS support and is compatible with the ring (v0.16) API. Rust developers with
+replacement for ring that provides FIPS support and is compatible with the ring (v0.17) API. Rust developers with
 prescribed cryptographic requirements can seamlessly integrate aws-lc-rs into their applications and deploy them into
 AWS Regions.
 

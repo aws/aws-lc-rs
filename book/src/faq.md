@@ -2,7 +2,7 @@
 
 ## What are the differences between `aws-lc-rs` and `ring`?
 
-While we aim to be API-compatible with `ring` v0.16 there are some differences in our implementation. Please review the
+While we aim to be API-compatible with `ring` v0.17 there are some differences in our implementation. Please review the
 [ring-compatibility] section of our [API reference guide].
 
 ## Can I run `aws-lc-rs` on *X* platform or architecture?
