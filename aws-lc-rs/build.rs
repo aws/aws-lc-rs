@@ -13,6 +13,8 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(aws_lc_rs_docsrs)");
     println!("cargo:rustc-check-cfg=cfg(disable_slow_tests)");
     println!("cargo:rustc-check-cfg=cfg(dev_tests_only)");
+    // Set by `cargo kani`. Gates the proof harnesses.
+    println!("cargo:rustc-check-cfg=cfg(kani)");
     if let Ok(disable) = env::var("AWS_LC_RS_DISABLE_SLOW_TESTS") {
         if disable == "1" {
             println!("cargo:warning=### Slow tests will be disabled! ###");

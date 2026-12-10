@@ -335,6 +335,85 @@ impl Debug for PaddedBlockDecryptingKey {
     }
 }
 
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    /// Longest input the proofs cover. Padding depends only on the length modulo `block_len` and
+    /// on the final block, so one block plus one byte reaches every case: empty, partial, exactly
+    /// one block, and longer than a block.
+    const MAX_LEN: usize = MAX_CIPHER_BLOCK_LEN + 1;
+
+    fn any_strategy() -> PaddingStrategy {
+        if kani::any() {
+            PaddingStrategy::PKCS7
+        } else {
+            PaddingStrategy::ISO10126
+        }
+    }
+
+    /// `remove_padding` accepts any bytes and any `block_len` without panicking or reading out
+    /// of bounds. When it succeeds it strips the number of bytes named by the last byte, which
+    /// is between 1 and `block_len`, and leaves the rest untouched. For nonempty whole blocks,
+    /// ISO 10126 acceptance depends only on the final byte, not on the other padding bytes.
+    #[kani::proof]
+    #[kani::unwind(19)]
+    fn remove_padding_of_any_input() {
+        let mut buffer: [u8; MAX_LEN] = kani::any();
+        let original = buffer;
+        let len: usize = kani::any();
+        kani::assume(len <= MAX_LEN);
+        let block_len: usize = kani::any();
+        let strategy = any_strategy();
+
+        let result = strategy.remove_padding(block_len, &mut buffer[..len]);
+        if strategy == PaddingStrategy::ISO10126
+            && len != 0
+            && block_len != 0
+            && len % block_len == 0
+        {
+            let last = usize::from(original[len - 1]);
+            assert_eq!(result.is_ok(), (1..=block_len).contains(&last));
+        }
+        if let Ok(unpadded) = result {
+            let stripped = len - unpadded.len();
+            assert!(1 <= stripped && stripped <= block_len);
+            assert_eq!(stripped, usize::from(original[len - 1]));
+            assert_eq!(unpadded, &original[..len - stripped]);
+            if strategy == PaddingStrategy::PKCS7 {
+                for byte in &original[len - stripped..len] {
+                    assert_eq!(usize::from(*byte), stripped);
+                }
+            }
+        }
+    }
+
+    /// Padding then unpadding returns the original bytes, and the padded length is the next
+    /// multiple of `block_len` above the input length.
+    ///
+    /// `add_padding` requires `1 <= block_len <= MAX_CIPHER_BLOCK_LEN`. Its callers pass an
+    /// algorithm's block length, which meets that.
+    #[kani::proof]
+    #[kani::unwind(19)]
+    fn add_then_remove_padding() {
+        let data: [u8; MAX_LEN] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= MAX_LEN);
+        let block_len: usize = kani::any();
+        kani::assume(1 <= block_len && block_len <= MAX_CIPHER_BLOCK_LEN);
+        let strategy = any_strategy();
+
+        let mut in_out = data[..len].to_vec();
+        strategy.add_padding(block_len, &mut in_out).unwrap();
+        assert!(in_out.len() > len);
+        assert!(in_out.len() - len <= block_len);
+        assert_eq!(in_out.len() % block_len, 0);
+
+        let unpadded = strategy.remove_padding(block_len, &mut in_out).unwrap();
+        assert_eq!(unpadded, &data[..len]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::cipher::padded::PaddingStrategy;
