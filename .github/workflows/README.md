@@ -1,5 +1,7 @@
 # PR matrix checks
 
+For changed job families, run an explicit smoke matrix on `pull_request` and retain the full matrix on pushes to `main`. Define the core PR coverage with native, static matrix axes or `matrix.include` rows that actually run, not full matrices with steps that skip excluded rows. Keep the Intel macOS `aws-lc-sys` whole-archive link test (`cmake=0`) in PR smoke, including dead-code preservation: normal linkage can discard objects with unresolved references.
+
 Preserve `github.repository_owner == 'aws'` guards. This checks the repository running the workflow, not the PR contributor's fork. Give each PR gate a unique, stable caller name (for example, `tests PR matrix`). List only the changed job families' PR jobs in the caller's `needs`, not every job or any push-only sibling. Call `require-matrix-success.yml` with `results: ${{ toJSON(needs.*.result) }}` and use `if: ${{ always() && github.repository_owner == 'aws' && github.event_name == 'pull_request' }}` so a failed or skipped dependency cannot silently skip the gate. The gate passes only when every listed job succeeds.
 
 ## Rollout
