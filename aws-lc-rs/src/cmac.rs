@@ -410,14 +410,17 @@ pub(crate) fn internal_sign<'in_out>(
     ctx: &mut Context,
     output: &'in_out mut [u8],
 ) -> Result<&'in_out mut [u8], Unspecified> {
-    let mut out_len: usize = 0;
+    let mut actual_len: usize = 0;
 
     if 1 != indicator_check!(unsafe {
-        CMAC_Final(ctx.key.ctx.as_mut_ptr(), output.as_mut_ptr(), &mut out_len)
+        CMAC_Final(
+            ctx.key.ctx.as_mut_ptr(),
+            output.as_mut_ptr(),
+            &mut actual_len,
+        )
     }) {
         return Err(Unspecified);
     }
-    let actual_len = out_len;
 
     // This indicates a memory corruption.
     debug_assert!(
