@@ -260,10 +260,15 @@ pub(crate) use assert_fips_status_indicator;
 #[cfg(test)]
 mod tests {
 
-    #[cfg(all(feature = "fips", not(feature = "asan")))]
+    #[cfg(feature = "fips")]
     mod check_approved {
         use crate::digest::{digest, Context, SHA256};
         use crate::fips::{check_approved, count_approved, ServiceStatus};
+
+        fn expected_count(count: u64) -> Option<u64> {
+            // The native build can disable FIPS mode independently of Cargo features.
+            crate::try_fips_mode().ok().map(|()| count)
+        }
 
         #[test]
         fn approved_digest_keeps_the_result() {
@@ -271,7 +276,12 @@ mod tests {
             ctx.update(b"message");
             let (result, status) = check_approved(|| ctx.finish());
             assert_eq!(result.as_ref(), digest(&SHA256, b"message").as_ref());
-            assert_eq!(status, ServiceStatus::Approved);
+            let expected_status = if expected_count(1).is_some() {
+                ServiceStatus::Approved
+            } else {
+                ServiceStatus::Unavailable
+            };
+            assert_eq!(status, expected_status);
         }
 
         #[test]
@@ -282,7 +292,12 @@ mod tests {
                 17
             });
             assert_eq!(calls, 1);
-            assert_eq!(result, (17, ServiceStatus::NotIndicated));
+            let expected_status = if expected_count(0).is_some() {
+                ServiceStatus::NotIndicated
+            } else {
+                ServiceStatus::Unavailable
+            };
+            assert_eq!(result, (17, expected_status));
         }
 
         #[test]
@@ -292,8 +307,8 @@ mod tests {
                     .join()
                     .unwrap()
             });
-            assert_eq!(other_count, Some(1));
-            assert_eq!(local_count, Some(0));
+            assert_eq!(other_count, expected_count(1));
+            assert_eq!(local_count, expected_count(0));
         }
 
         #[test]
@@ -304,8 +319,8 @@ mod tests {
                 let _digest = ctx.finish();
                 count_approved(|| digest(&SHA256, b"inner"))
             });
-            assert_eq!(inner_count, Some(1));
-            assert_eq!(outer_count, Some(2));
+            assert_eq!(inner_count, expected_count(1));
+            assert_eq!(outer_count, expected_count(2));
         }
 
         #[test]
@@ -326,7 +341,7 @@ mod tests {
                 )
             });
             result.expect("SSH key derivation succeeds");
-            assert_eq!(count, Some(1));
+            assert_eq!(count, expected_count(1));
         }
     }
 
