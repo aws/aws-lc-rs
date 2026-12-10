@@ -15,8 +15,9 @@ use crate::cipher::{AES_128_KEY_LEN, AES_192_KEY_LEN, AES_256_KEY_LEN};
 use crate::constant_time;
 use crate::error::{KeyRejected, Unspecified};
 use core::ffi::c_uint;
-use core::mem::{size_of, MaybeUninit};
-use core::ptr::copy_nonoverlapping;
+use core::mem::size_of;
+#[cfg(feature = "legacy-des")]
+use core::mem::MaybeUninit;
 #[cfg(feature = "legacy-des")]
 use zeroize::{Zeroize, Zeroizing};
 
@@ -151,16 +152,12 @@ impl SymmetricCipherKey {
     }
 
     pub(crate) fn chacha20(key_bytes: &[u8]) -> Result<Self, KeyRejected> {
-        if key_bytes.len() != 32 {
-            return Err(KeyRejected::unspecified());
-        }
-        let mut kb = MaybeUninit::<[u8; 32]>::uninit();
-        unsafe {
-            copy_nonoverlapping(key_bytes.as_ptr(), kb.as_mut_ptr().cast(), 32);
-            Ok(SymmetricCipherKey::ChaCha20 {
-                raw_key: ChaCha20Key(kb.assume_init()),
-            })
-        }
+        let raw_key: [u8; 32] = key_bytes
+            .try_into()
+            .map_err(|_| KeyRejected::unspecified())?;
+        Ok(SymmetricCipherKey::ChaCha20 {
+            raw_key: ChaCha20Key(raw_key),
+        })
     }
 
     /// Computes the single DES key schedule, stored as `[ks, zeroed, zeroed]`
@@ -176,9 +173,9 @@ impl SymmetricCipherKey {
         }
         let key: &[u8; 8] = key_bytes.try_into().expect("length already checked");
         let ks = Self::des_key_schedule(key);
-        let zero = MaybeUninit::<DES_key_schedule>::zeroed();
+        let zero = DES_key_schedule::default();
         Ok(SymmetricCipherKey::Des {
-            key: DesKey(unsafe { [ks, zero.assume_init(), zero.assume_init()] }),
+            key: DesKey([ks, zero, zero]),
         })
     }
 
