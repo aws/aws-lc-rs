@@ -398,7 +398,10 @@ jobs:
         os: [ ubuntu-latest, ubuntu-24.04-arm, macos-15-intel, macos-latest, windows-latest, windows-11-arm ]
         c_std: [ "11", "99" ]
         cmake: [ '0', '1' ]
+        event: [ "${{ github.event_name }}" ]
         exclude:
+          - os: macos-15-intel
+            event: pull_request
           - os: windows-latest
             cmake: 0
           - os: windows-11-arm
