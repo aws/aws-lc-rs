@@ -572,6 +572,13 @@ jobs:
           rustup default stable
       - name: Run cargo test
         run: cargo test -p aws-lc-rs
+      - name: Test size-optimized no-assembly builds
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          AWS_LC_SYS_USE_SYSTEM: 0
+        run: |
+          CARGO_PROFILE_RELEASE_OPT_LEVEL=s cargo test -p aws-lc-sys --release
+          CARGO_PROFILE_RELEASE_OPT_LEVEL=z AWS_LC_SYS_CMAKE_BUILDER=0 cargo test -p aws-lc-sys --release
       - name: Release build
         if: ${{ matrix.os != 'windows-latest' }}
         run: |
