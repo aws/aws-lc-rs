@@ -45,18 +45,47 @@ pub enum ServiceStatus {
 /// ```
 #[cfg(feature = "fips")]
 pub fn check_approved<T>(op: impl FnOnce() -> T) -> (T, ServiceStatus) {
+    let (value, count) = count_approved(op);
+    let status = match count {
+        Some(0) => ServiceStatus::NotIndicated,
+        Some(_) => ServiceStatus::Approved,
+        None => ServiceStatus::Unavailable,
+    };
+    (value, status)
+}
+
+/// Runs `op` once and returns its value and the number of increments of the
+/// AWS-LC service indicator on the calling thread during the operation.
+///
+/// `Some(0)` means no increment was recorded. `None` means the library did not
+/// report that FIPS mode was enabled. The closure runs in either case. The
+/// difference is computed modulo the native counter's unsigned 64-bit width.
+///
+/// Nested observations include the increments recorded inside their scope.
+/// Work on another thread or deferred until after the closure returns does not
+/// contribute to the count. The count does not identify the services or
+/// indicate whether every service in the closure was approved.
+///
+/// # Examples
+///
+/// ```
+/// use aws_lc_rs::{digest, fips::count_approved, try_fips_mode};
+///
+/// let (value, count) = count_approved(|| digest::digest(&digest::SHA256, b"message"));
+/// assert_eq!(value.as_ref().len(), 32);
+/// let expected = if try_fips_mode().is_ok() { Some(1) } else { None };
+/// assert_eq!(count, expected);
+/// ```
+#[cfg(feature = "fips")]
+pub fn count_approved<T>(op: impl FnOnce() -> T) -> (T, Option<u64>) {
     if crate::try_fips_mode().is_err() {
-        return (op(), ServiceStatus::Unavailable);
+        return (op(), None);
     }
 
     let before = service_indicator_before_call();
     let value = op();
-    let status = if service_indicator_after_call() != before {
-        ServiceStatus::Approved
-    } else {
-        ServiceStatus::NotIndicated
-    };
-    (value, status)
+    let count = service_indicator_after_call().wrapping_sub(before);
+    (value, Some(count))
 }
 
 /// Retrieve the FIPS module service status.
@@ -234,7 +263,7 @@ mod tests {
     #[cfg(all(feature = "fips", not(feature = "asan")))]
     mod check_approved {
         use crate::digest::{digest, Context, SHA256};
-        use crate::fips::{check_approved, ServiceStatus};
+        use crate::fips::{check_approved, count_approved, ServiceStatus};
 
         #[test]
         fn approved_digest_keeps_the_result() {
@@ -258,13 +287,46 @@ mod tests {
 
         #[test]
         fn an_approved_service_on_another_thread_does_not_count() {
-            let (other_status, status) = check_approved(|| {
-                std::thread::spawn(|| check_approved(|| digest(&SHA256, b"message")).1)
+            let (other_count, local_count) = count_approved(|| {
+                std::thread::spawn(|| count_approved(|| digest(&SHA256, b"message")).1)
                     .join()
                     .unwrap()
             });
-            assert_eq!(other_status, ServiceStatus::Approved);
-            assert_eq!(status, ServiceStatus::NotIndicated);
+            assert_eq!(other_count, Some(1));
+            assert_eq!(local_count, Some(0));
+        }
+
+        #[test]
+        fn count_approved_includes_nested_increments() {
+            let ((_, inner_count), outer_count) = count_approved(|| {
+                let mut ctx = Context::new(&SHA256);
+                ctx.update(b"outer");
+                let _digest = ctx.finish();
+                count_approved(|| digest(&SHA256, b"inner"))
+            });
+            assert_eq!(inner_count, Some(1));
+            assert_eq!(outer_count, Some(2));
+        }
+
+        #[test]
+        fn count_approved_ssh_kdf_records_one_service() {
+            use crate::kdf::{get_sshkdf_algorithm, sshkdf, SshkdfAlgorithmId, SshkdfKeyType};
+
+            let algorithm = get_sshkdf_algorithm(SshkdfAlgorithmId::Sha256).unwrap();
+            // Derive more than one SHA-256 block using the existing FIPS test inputs.
+            let mut output = [0u8; 100];
+            let (result, count) = count_approved(|| {
+                sshkdf(
+                    algorithm,
+                    &[1u8; 36],
+                    &[2u8; 32],
+                    &[3u8; 32],
+                    SshkdfKeyType::EncryptionKeyClientToServer,
+                    &mut output,
+                )
+            });
+            result.expect("SSH key derivation succeeds");
+            assert_eq!(count, Some(1));
         }
     }
 
@@ -281,6 +343,20 @@ mod tests {
         });
         assert_eq!(calls, 1);
         assert_eq!(result, (17, ServiceStatus::Unavailable));
+    }
+
+    #[cfg(all(feature = "fips", feature = "asan"))]
+    #[test]
+    fn count_approved_reports_unavailable_in_asan_builds() {
+        use crate::fips::count_approved;
+
+        let mut calls = 0;
+        let result = count_approved(|| {
+            calls += 1;
+            17
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(result, (17, None));
     }
 
     #[cfg(all(feature = "fips", debug_assertions))]
