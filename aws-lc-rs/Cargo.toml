@@ -26,7 +26,7 @@ exclude = [
 
 [package.metadata.docs.rs]
 rustdoc-args = ["--cfg", "aws_lc_rs_docsrs"]
-features = ["unstable", "legacy-des"]
+features = ["unstable-x509", "legacy-des"]
 
 [features]
 alloc = []
@@ -37,6 +37,7 @@ bindgen = ["aws-lc-sys?/bindgen", "aws-lc-fips-sys?/bindgen"]
 asan = ["aws-lc-sys?/asan", "aws-lc-fips-sys?/asan"]
 test_logging = []
 unstable = ["aws-lc-sys?/unstable"]
+unstable-x509 = ["unstable"]
 prebuilt-nasm = ["aws-lc-sys?/prebuilt-nasm"]
 dev-tests-only = []
 legacy-des = ["aws-lc-sys?/all-bindings"]
@@ -52,6 +53,10 @@ untrusted = { workspace = true, optional = true }
 aws-lc-sys = { version = "0.48.0", path = "../aws-lc-sys", default-features = false, optional = true }
 aws-lc-fips-sys = { version = "0.14.5", path = "../aws-lc-fips-sys", optional = true }
 zeroize.workspace = true
+
+[[test]]
+name = "x509_validation"
+required-features = ["unstable-x509"]
 
 [dev-dependencies]
 paste.workspace = true

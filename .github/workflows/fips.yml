@@ -39,7 +39,7 @@ jobs:
           - --release --all-targets --features fips,unstable,legacy-des
           - --release --all-targets --features fips,legacy-des
           - --profile release-lto --all-targets --features fips,unstable
-          - --no-default-features --features fips,unstable
+          - --no-default-features --features fips,unstable-x509
           - --no-default-features --features fips,ring-io,unstable
           - --no-default-features --features fips,ring-sig-verify,unstable
           - --no-default-features --features fips,alloc,unstable
@@ -81,7 +81,7 @@ jobs:
           - --all-targets --features fips,unstable
           - --all-targets --features fips,bindgen,unstable
           - --release --all-targets --features fips,unstable
-          - --no-default-features --features fips,unstable
+          - --no-default-features --features fips,unstable-x509
           - --no-default-features --features fips,ring-io,unstable
           - --no-default-features --features fips,ring-sig-verify,unstable
           - --no-default-features --features fips,alloc,unstable

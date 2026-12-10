@@ -50,7 +50,7 @@ jobs:
           ./mdbook build book
           ./mdbook test book
       - name: Build Documentation
-        run: cargo doc --features fips,unstable --no-deps --workspace
+        run: cargo doc --features fips,unstable-x509 --no-deps --workspace
       - name: Copy docs
         env:
           REF_NAME: ${{ github.ref_name }}

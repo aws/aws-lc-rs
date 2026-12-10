@@ -47,8 +47,8 @@ jobs:
         # By default, Clippy will lint he dependencies
         crate_dir: [ "aws-lc-rs" ]
         features:
-          - "--features bindgen,unstable"
-          - "--features bindgen,unstable,fips"
+          - "--features bindgen,unstable-x509"
+          - "--features bindgen,unstable-x509,fips"
           - "--features bindgen,unstable,legacy-des"
           - "--features bindgen,unstable,fips,legacy-des"
           - "--no-default-features --features aws-lc-sys"
@@ -471,4 +471,4 @@ jobs:
           ./mdbook build book
           ./mdbook test book
       - name: Build Documentation
-        run: cargo doc --features fips,unstable --no-deps --workspace
+        run: cargo doc --features fips,unstable-x509 --no-deps --workspace

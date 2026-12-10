@@ -699,6 +699,12 @@ pub const BN_R_BAD_ENCODING: i32 = 117;
 pub const BN_R_ENCODE_ERROR: i32 = 118;
 pub const BN_R_INVALID_INPUT: i32 = 119;
 pub const BN_F_BN_GENERATE_PRIME_EX: i32 = 0;
+pub const V_ASN1_UNDEF: i32 = -1;
+pub const V_ASN1_OCTET_STRING: i32 = 4;
+pub const V_ASN1_NULL: i32 = 5;
+pub const V_ASN1_UTF8STRING: i32 = 12;
+pub const V_ASN1_PRINTABLESTRING: i32 = 19;
+pub const V_ASN1_IA5STRING: i32 = 22;
 pub const CBS_ASN1_TAG_SHIFT: i32 = 24;
 pub const CBS_ASN1_CONSTRUCTED: i32 = 536870912;
 pub const CBS_ASN1_UNIVERSAL: i32 = 0;
@@ -3355,6 +3361,66 @@ pub const RSA_R_D_OUT_OF_RANGE: i32 = 147;
 pub const RSA_R_BLOCK_TYPE_IS_NOT_02: i32 = 148;
 pub const RSA_R_MISMATCHED_SIGNATURE: i32 = 248;
 pub const RSA_F_RSA_OSSL_PRIVATE_ENCRYPT: i32 = 0;
+pub const EXFLAG_BCONS: i32 = 1;
+pub const EXFLAG_CA: i32 = 16;
+pub const EXFLAG_SI: i32 = 32;
+pub const EXFLAG_INVALID: i32 = 128;
+pub const GEN_EMAIL: i32 = 1;
+pub const GEN_DNS: i32 = 2;
+pub const GEN_URI: i32 = 6;
+pub const GEN_IPADD: i32 = 7;
+pub const X509_V_OK: i32 = 0;
+pub const X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT: i32 = 2;
+pub const X509_V_ERR_UNABLE_TO_DECRYPT_CERT_SIGNATURE: i32 = 4;
+pub const X509_V_ERR_UNABLE_TO_DECODE_ISSUER_PUBLIC_KEY: i32 = 6;
+pub const X509_V_ERR_CERT_SIGNATURE_FAILURE: i32 = 7;
+pub const X509_V_ERR_CERT_NOT_YET_VALID: i32 = 9;
+pub const X509_V_ERR_CERT_HAS_EXPIRED: i32 = 10;
+pub const X509_V_ERR_ERROR_IN_CERT_NOT_BEFORE_FIELD: i32 = 13;
+pub const X509_V_ERR_ERROR_IN_CERT_NOT_AFTER_FIELD: i32 = 14;
+pub const X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT: i32 = 18;
+pub const X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN: i32 = 19;
+pub const X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY: i32 = 20;
+pub const X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE: i32 = 21;
+pub const X509_V_ERR_CERT_CHAIN_TOO_LONG: i32 = 22;
+pub const X509_V_ERR_INVALID_CA: i32 = 24;
+pub const X509_V_ERR_PATH_LENGTH_EXCEEDED: i32 = 25;
+pub const X509_V_ERR_INVALID_PURPOSE: i32 = 26;
+pub const X509_V_ERR_CERT_UNTRUSTED: i32 = 27;
+pub const X509_V_ERR_CERT_REJECTED: i32 = 28;
+pub const X509_V_ERR_KEYUSAGE_NO_CERTSIGN: i32 = 32;
+pub const X509_V_ERR_UNHANDLED_CRITICAL_EXTENSION: i32 = 34;
+pub const X509_V_ERR_KEYUSAGE_NO_DIGITAL_SIGNATURE: i32 = 39;
+pub const X509_V_ERR_INVALID_EXTENSION: i32 = 41;
+pub const X509_V_ERR_INVALID_POLICY_EXTENSION: i32 = 42;
+pub const X509_V_ERR_NO_EXPLICIT_POLICY: i32 = 43;
+pub const X509_V_ERR_PERMITTED_VIOLATION: i32 = 47;
+pub const X509_V_ERR_EXCLUDED_VIOLATION: i32 = 48;
+pub const X509_V_ERR_SUBTREE_MINMAX: i32 = 49;
+pub const X509_V_ERR_UNSUPPORTED_CONSTRAINT_TYPE: i32 = 51;
+pub const X509_V_ERR_UNSUPPORTED_CONSTRAINT_SYNTAX: i32 = 52;
+pub const X509_V_ERR_UNSUPPORTED_NAME_SYNTAX: i32 = 53;
+pub const X509_V_ERR_HOSTNAME_MISMATCH: i32 = 62;
+pub const X509_V_ERR_IP_ADDRESS_MISMATCH: i32 = 64;
+pub const X509_V_ERR_NAME_CONSTRAINTS_WITHOUT_SANS: i32 = 67;
+pub const X509_V_ERR_EE_KEY_TOO_SMALL: i32 = 68;
+pub const X509_V_ERR_CA_KEY_TOO_SMALL: i32 = 69;
+pub const X509_V_ERR_CA_MD_TOO_WEAK: i32 = 70;
+pub const X509_V_UNABLE_TO_GET_CERTS_PUBLIC_KEY: i32 = 71;
+pub const X509_V_ERR_EC_KEY_EXPLICIT_PARAMS: i32 = 72;
+pub const X509_V_FLAG_POLICY_CHECK: i32 = 128;
+pub const X509_V_FLAG_CHECK_SS_SIGNATURE: i32 = 16384;
+pub const X509_V_FLAG_TRUSTED_FIRST: i32 = 32768;
+pub const X509_V_FLAG_PARTIAL_CHAIN: i32 = 524288;
+pub const X509_V_FLAG_NO_ALT_CHAINS: i32 = 1048576;
+pub const X509_CHECK_FLAG_NO_WILDCARDS: i32 = 2;
+pub const X509_CHECK_FLAG_NEVER_CHECK_SUBJECT: i32 = 32;
+pub const X509_PURPOSE_SSL_CLIENT: i32 = 1;
+pub const X509_PURPOSE_SSL_SERVER: i32 = 2;
+pub const X509_PURPOSE_ANY: i32 = 7;
+pub const X509_TRUST_COMPAT: i32 = 1;
+pub const X509_TRUST_SSL_CLIENT: i32 = 2;
+pub const X509_TRUST_SSL_SERVER: i32 = 3;
 pub const RAND_PRED_RESISTANCE_LEN: i32 = 32;
 pub const EVP_KDF_SSHKDF_TYPE_INITIAL_IV_CLI_TO_SRV: i32 = 65;
 pub const EVP_KDF_SSHKDF_TYPE_INITIAL_IV_SRV_TO_CLI: i32 = 66;
@@ -5031,6 +5097,36 @@ extern "C" {
 }
 #[repr(C)]
 #[derive(Debug)]
+pub struct stack_st {
+    _unused: [u8; 0],
+}
+pub type OPENSSL_STACK = stack_st;
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_OPENSSL_sk_new_null"]
+    pub fn OPENSSL_sk_new_null() -> *mut OPENSSL_STACK;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_OPENSSL_sk_num"]
+    pub fn OPENSSL_sk_num(sk: *const OPENSSL_STACK) -> usize;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_OPENSSL_sk_value"]
+    pub fn OPENSSL_sk_value(sk: *const OPENSSL_STACK, i: usize) -> *mut ::std::os::raw::c_void;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_OPENSSL_sk_free"]
+    pub fn OPENSSL_sk_free(sk: *mut OPENSSL_STACK);
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_OPENSSL_sk_push"]
+    pub fn OPENSSL_sk_push(sk: *mut OPENSSL_STACK, p: *mut ::std::os::raw::c_void) -> usize;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_OPENSSL_sk_pop"]
+    pub fn OPENSSL_sk_pop(sk: *mut OPENSSL_STACK) -> *mut ::std::os::raw::c_void;
+}
+#[repr(C)]
+#[derive(Debug)]
 pub struct stack_st_void {
     _unused: [u8; 0],
 }
@@ -6401,6 +6497,50 @@ impl Default for asn1_string_st {
         }
     }
 }
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_ASN1_STRING_type_new"]
+    pub fn ASN1_STRING_type_new(type_: ::std::os::raw::c_int) -> *mut ASN1_STRING;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_ASN1_STRING_free"]
+    pub fn ASN1_STRING_free(str_: *mut ASN1_STRING);
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_ASN1_STRING_type"]
+    pub fn ASN1_STRING_type(str_: *const ASN1_STRING) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_ASN1_STRING_get0_data"]
+    pub fn ASN1_STRING_get0_data(str_: *const ASN1_STRING) -> *const ::std::os::raw::c_uchar;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_ASN1_STRING_length"]
+    pub fn ASN1_STRING_length(str_: *const ASN1_STRING) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_ASN1_STRING_set"]
+    pub fn ASN1_STRING_set(
+        str_: *mut ASN1_STRING,
+        data: *const ::std::os::raw::c_void,
+        len: ossl_ssize_t,
+    ) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_ASN1_BIT_STRING_new"]
+    pub fn ASN1_BIT_STRING_new() -> *mut ASN1_BIT_STRING;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_ASN1_BIT_STRING_set_bit"]
+    pub fn ASN1_BIT_STRING_set_bit(
+        str_: *mut ASN1_BIT_STRING,
+        n: ::std::os::raw::c_int,
+        value: ::std::os::raw::c_int,
+    ) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_ASN1_TIME_to_posix"]
+    pub fn ASN1_TIME_to_posix(t: *const ASN1_TIME, out: *mut i64) -> ::std::os::raw::c_int;
+}
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct asn1_type_st {
@@ -6724,6 +6864,28 @@ impl Default for ASN1_ITEM_st {
             s.assume_init()
         }
     }
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_EVP_EncodeBlock"]
+    pub fn EVP_EncodeBlock(dst: *mut u8, src: *const u8, src_len: usize) -> usize;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_EVP_EncodedLength"]
+    pub fn EVP_EncodedLength(out_len: *mut usize, len: usize) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_EVP_DecodedLength"]
+    pub fn EVP_DecodedLength(out_len: *mut usize, len: usize) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_EVP_DecodeBase64"]
+    pub fn EVP_DecodeBase64(
+        out: *mut u8,
+        out_len: *mut usize,
+        max_out: usize,
+        in_: *const u8,
+        in_len: usize,
+    ) -> ::std::os::raw::c_int;
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -10281,6 +10443,14 @@ extern "C" {
         out_iv: *mut u8,
     ) -> ::std::os::raw::c_int;
 }
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_OBJ_cmp"]
+    pub fn OBJ_cmp(a: *const ASN1_OBJECT, b: *const ASN1_OBJECT) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_OBJ_obj2nid"]
+    pub fn OBJ_obj2nid(obj: *const ASN1_OBJECT) -> ::std::os::raw::c_int;
+}
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct md5_state_st {
@@ -13181,6 +13351,38 @@ extern "C" {
     #[link_name = "aws_lc_0_48_0_RSA_new_method_no_e"]
     pub fn RSA_new_method_no_e(engine: *const ENGINE, n: *const BIGNUM) -> *mut RSA;
 }
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_free"]
+    pub fn X509_free(x509: *mut X509);
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_d2i_X509"]
+    pub fn d2i_X509(
+        out: *mut *mut X509,
+        inp: *mut *const u8,
+        len: ::std::os::raw::c_long,
+    ) -> *mut X509;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_get0_notBefore"]
+    pub fn X509_get0_notBefore(x509: *const X509) -> *const ASN1_TIME;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_get0_notAfter"]
+    pub fn X509_get0_notAfter(x509: *const X509) -> *const ASN1_TIME;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_get0_pubkey"]
+    pub fn X509_get0_pubkey(x509: *const X509) -> *mut EVP_PKEY;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_get_extension_flags"]
+    pub fn X509_get_extension_flags(x509: *mut X509) -> u32;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_get_pathlen"]
+    pub fn X509_get_pathlen(x509: *mut X509) -> ::std::os::raw::c_long;
+}
 #[repr(C)]
 #[derive(Debug)]
 pub struct stack_st_GENERAL_NAME {
@@ -13189,8 +13391,193 @@ pub struct stack_st_GENERAL_NAME {
 pub type GENERAL_NAMES = stack_st_GENERAL_NAME;
 #[repr(C)]
 #[derive(Debug)]
+pub struct stack_st_X509_EXTENSION {
+    _unused: [u8; 0],
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_get_ext_count"]
+    pub fn X509_get_ext_count(x: *const X509) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_get_ext"]
+    pub fn X509_get_ext(x: *const X509, loc: ::std::os::raw::c_int) -> *mut X509_EXTENSION;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_get0_tbs_sigalg"]
+    pub fn X509_get0_tbs_sigalg(x509: *const X509) -> *const X509_ALGOR;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_get0_signature"]
+    pub fn X509_get0_signature(
+        out_sig: *mut *const ASN1_BIT_STRING,
+        out_alg: *mut *const X509_ALGOR,
+        x509: *const X509,
+    );
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_get_signature_nid"]
+    pub fn X509_get_signature_nid(x509: *const X509) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_REQ_free"]
+    pub fn X509_REQ_free(req: *mut X509_REQ);
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_d2i_X509_REQ"]
+    pub fn d2i_X509_REQ(
+        out: *mut *mut X509_REQ,
+        inp: *mut *const u8,
+        len: ::std::os::raw::c_long,
+    ) -> *mut X509_REQ;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_i2d_X509_REQ"]
+    pub fn i2d_X509_REQ(req: *mut X509_REQ, outp: *mut *mut u8) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_REQ_get_version"]
+    pub fn X509_REQ_get_version(req: *const X509_REQ) -> ::std::os::raw::c_long;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_REQ_get_subject_name"]
+    pub fn X509_REQ_get_subject_name(req: *const X509_REQ) -> *mut X509_NAME;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_REQ_get0_pubkey"]
+    pub fn X509_REQ_get0_pubkey(req: *const X509_REQ) -> *mut EVP_PKEY;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_REQ_get_attr_count"]
+    pub fn X509_REQ_get_attr_count(req: *const X509_REQ) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_REQ_get_attr_by_NID"]
+    pub fn X509_REQ_get_attr_by_NID(
+        req: *const X509_REQ,
+        nid: ::std::os::raw::c_int,
+        lastpos: ::std::os::raw::c_int,
+    ) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_REQ_get_extensions"]
+    pub fn X509_REQ_get_extensions(req: *const X509_REQ) -> *mut stack_st_X509_EXTENSION;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_REQ_get0_signature"]
+    pub fn X509_REQ_get0_signature(
+        req: *const X509_REQ,
+        out_sig: *mut *const ASN1_BIT_STRING,
+        out_alg: *mut *const X509_ALGOR,
+    );
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_REQ_verify"]
+    pub fn X509_REQ_verify(req: *mut X509_REQ, pkey: *mut EVP_PKEY) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_REQ_new"]
+    pub fn X509_REQ_new() -> *mut X509_REQ;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_REQ_set_version"]
+    pub fn X509_REQ_set_version(
+        req: *mut X509_REQ,
+        version: ::std::os::raw::c_long,
+    ) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_REQ_set_subject_name"]
+    pub fn X509_REQ_set_subject_name(
+        req: *mut X509_REQ,
+        name: *mut X509_NAME,
+    ) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_REQ_set_pubkey"]
+    pub fn X509_REQ_set_pubkey(req: *mut X509_REQ, pkey: *mut EVP_PKEY) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_REQ_add_extensions"]
+    pub fn X509_REQ_add_extensions(
+        req: *mut X509_REQ,
+        exts: *const stack_st_X509_EXTENSION,
+    ) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_REQ_sign_ctx"]
+    pub fn X509_REQ_sign_ctx(req: *mut X509_REQ, ctx: *mut EVP_MD_CTX) -> ::std::os::raw::c_int;
+}
+#[repr(C)]
+#[derive(Debug)]
 pub struct stack_st_X509_NAME_ENTRY {
     _unused: [u8; 0],
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_NAME_new"]
+    pub fn X509_NAME_new() -> *mut X509_NAME;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_NAME_free"]
+    pub fn X509_NAME_free(name: *mut X509_NAME);
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_NAME_entry_count"]
+    pub fn X509_NAME_entry_count(name: *const X509_NAME) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_NAME_get_entry"]
+    pub fn X509_NAME_get_entry(
+        name: *const X509_NAME,
+        loc: ::std::os::raw::c_int,
+    ) -> *mut X509_NAME_ENTRY;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_NAME_add_entry_by_NID"]
+    pub fn X509_NAME_add_entry_by_NID(
+        name: *mut X509_NAME,
+        nid: ::std::os::raw::c_int,
+        type_: ::std::os::raw::c_int,
+        bytes: *const u8,
+        len: ossl_ssize_t,
+        loc: ::std::os::raw::c_int,
+        set: ::std::os::raw::c_int,
+    ) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_NAME_ENTRY_get_object"]
+    pub fn X509_NAME_ENTRY_get_object(entry: *const X509_NAME_ENTRY) -> *mut ASN1_OBJECT;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_NAME_ENTRY_get_data"]
+    pub fn X509_NAME_ENTRY_get_data(entry: *const X509_NAME_ENTRY) -> *mut ASN1_STRING;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_NAME_ENTRY_set"]
+    pub fn X509_NAME_ENTRY_set(entry: *const X509_NAME_ENTRY) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_EXTENSION_free"]
+    pub fn X509_EXTENSION_free(ex: *mut X509_EXTENSION);
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_EXTENSION_get_object"]
+    pub fn X509_EXTENSION_get_object(ex: *const X509_EXTENSION) -> *mut ASN1_OBJECT;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_EXTENSION_get_data"]
+    pub fn X509_EXTENSION_get_data(ne: *const X509_EXTENSION) -> *mut ASN1_OCTET_STRING;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_EXTENSION_get_critical"]
+    pub fn X509_EXTENSION_get_critical(ex: *const X509_EXTENSION) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509V3_EXT_i2d"]
+    pub fn X509V3_EXT_i2d(
+        ext_nid: ::std::os::raw::c_int,
+        crit: ::std::os::raw::c_int,
+        ext_struc: *mut ::std::os::raw::c_void,
+    ) -> *mut X509_EXTENSION;
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -13427,15 +13814,156 @@ impl Default for GENERAL_NAME_st {
         }
     }
 }
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_GENERAL_NAME_new"]
+    pub fn GENERAL_NAME_new() -> *mut GENERAL_NAME;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_GENERAL_NAME_free"]
+    pub fn GENERAL_NAME_free(gen_: *mut GENERAL_NAME);
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_GENERAL_NAME_set0_value"]
+    pub fn GENERAL_NAME_set0_value(
+        gen_: *mut GENERAL_NAME,
+        type_: ::std::os::raw::c_int,
+        value: *mut ::std::os::raw::c_void,
+    );
+}
 #[repr(C)]
 #[derive(Debug)]
 pub struct stack_st_X509_ALGOR {
     _unused: [u8; 0],
 }
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_ALGOR_get0"]
+    pub fn X509_ALGOR_get0(
+        out_obj: *mut *const ASN1_OBJECT,
+        out_param_type: *mut ::std::os::raw::c_int,
+        out_param_value: *mut *const ::std::os::raw::c_void,
+        alg: *const X509_ALGOR,
+    );
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_ALGOR_cmp"]
+    pub fn X509_ALGOR_cmp(a: *const X509_ALGOR, b: *const X509_ALGOR) -> ::std::os::raw::c_int;
+}
 #[repr(C)]
 #[derive(Debug)]
 pub struct stack_st_X509_ATTRIBUTE {
     _unused: [u8; 0],
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_STORE_new"]
+    pub fn X509_STORE_new() -> *mut X509_STORE;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_STORE_free"]
+    pub fn X509_STORE_free(store: *mut X509_STORE);
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_STORE_CTX_new"]
+    pub fn X509_STORE_CTX_new() -> *mut X509_STORE_CTX;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_STORE_CTX_free"]
+    pub fn X509_STORE_CTX_free(ctx: *mut X509_STORE_CTX);
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_STORE_CTX_init"]
+    pub fn X509_STORE_CTX_init(
+        ctx: *mut X509_STORE_CTX,
+        store: *mut X509_STORE,
+        x509: *mut X509,
+        chain: *mut stack_st_X509,
+    ) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_verify_cert"]
+    pub fn X509_verify_cert(ctx: *mut X509_STORE_CTX) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_STORE_CTX_get0_chain"]
+    pub fn X509_STORE_CTX_get0_chain(ctx: *mut X509_STORE_CTX) -> *mut stack_st_X509;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_STORE_CTX_get_error"]
+    pub fn X509_STORE_CTX_get_error(ctx: *mut X509_STORE_CTX) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_STORE_CTX_get_current_cert"]
+    pub fn X509_STORE_CTX_get_current_cert(ctx: *mut X509_STORE_CTX) -> *mut X509;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_STORE_CTX_set0_trusted_stack"]
+    pub fn X509_STORE_CTX_set0_trusted_stack(ctx: *mut X509_STORE_CTX, sk: *mut stack_st_X509);
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_STORE_CTX_get0_param"]
+    pub fn X509_STORE_CTX_get0_param(ctx: *mut X509_STORE_CTX) -> *mut X509_VERIFY_PARAM;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_VERIFY_PARAM_set_flags"]
+    pub fn X509_VERIFY_PARAM_set_flags(
+        param: *mut X509_VERIFY_PARAM,
+        flags: ::std::os::raw::c_ulong,
+    ) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_VERIFY_PARAM_clear_flags"]
+    pub fn X509_VERIFY_PARAM_clear_flags(
+        param: *mut X509_VERIFY_PARAM,
+        flags: ::std::os::raw::c_ulong,
+    ) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_VERIFY_PARAM_get_flags"]
+    pub fn X509_VERIFY_PARAM_get_flags(param: *const X509_VERIFY_PARAM) -> ::std::os::raw::c_ulong;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_VERIFY_PARAM_set_depth"]
+    pub fn X509_VERIFY_PARAM_set_depth(param: *mut X509_VERIFY_PARAM, depth: ::std::os::raw::c_int);
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_VERIFY_PARAM_set_time_posix"]
+    pub fn X509_VERIFY_PARAM_set_time_posix(param: *mut X509_VERIFY_PARAM, t: i64);
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_VERIFY_PARAM_set1_host"]
+    pub fn X509_VERIFY_PARAM_set1_host(
+        param: *mut X509_VERIFY_PARAM,
+        name: *const ::std::os::raw::c_char,
+        name_len: usize,
+    ) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_VERIFY_PARAM_set_hostflags"]
+    pub fn X509_VERIFY_PARAM_set_hostflags(
+        param: *mut X509_VERIFY_PARAM,
+        flags: ::std::os::raw::c_uint,
+    );
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_VERIFY_PARAM_set1_ip"]
+    pub fn X509_VERIFY_PARAM_set1_ip(
+        param: *mut X509_VERIFY_PARAM,
+        ip: *const u8,
+        ip_len: usize,
+    ) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_VERIFY_PARAM_set_purpose"]
+    pub fn X509_VERIFY_PARAM_set_purpose(
+        param: *mut X509_VERIFY_PARAM,
+        purpose: ::std::os::raw::c_int,
+    ) -> ::std::os::raw::c_int;
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_VERIFY_PARAM_set_trust"]
+    pub fn X509_VERIFY_PARAM_set_trust(
+        param: *mut X509_VERIFY_PARAM,
+        trust: ::std::os::raw::c_int,
+    ) -> ::std::os::raw::c_int;
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -13580,6 +14108,10 @@ impl Default for rsa_pss_params_st {
             s.assume_init()
         }
     }
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_X509_check_issued"]
+    pub fn X509_check_issued(issuer: *mut X509, subject: *mut X509) -> ::std::os::raw::c_int;
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]

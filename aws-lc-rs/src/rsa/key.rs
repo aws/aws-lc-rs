@@ -215,6 +215,11 @@ impl KeyPair {
         validate_rsa_key(key)
     }
 
+    #[cfg(feature = "unstable-x509")]
+    pub(crate) fn evp_pkey(&self) -> &LcPtr<EVP_PKEY> {
+        &self.evp_pkey
+    }
+
     /// Sign `msg`. `msg` is digested using the digest algorithm from
     /// `padding_alg` and the digest is then padded using the padding algorithm
     /// from `padding_alg`. The signature is written into `signature`;

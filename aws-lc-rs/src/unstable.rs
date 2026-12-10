@@ -15,3 +15,7 @@ pub mod digest;
 
 #[deprecated(since = "1.18.0", note = "use `aws_lc_rs::signature` instead")]
 pub mod signature;
+
+#[cfg(feature = "unstable-x509")]
+#[cfg_attr(aws_lc_rs_docsrs, doc(cfg(feature = "unstable-x509")))]
+pub mod x509;

@@ -68,6 +68,64 @@ const ALLOWED_HEADERS: [&str; 31] = [
     "sshkdf.h",
 ];
 
+// Select the additional X.509 items used by aws-lc-rs without pulling in whole
+// headers that expose FILE, time_t, etc. Bindgen follows the function signatures
+// to the required types, including the opaque OPENSSL_STACK and typed stacks.
+const ALLOWED_X509_FUNCTIONS: &[&str] = &[
+    "ASN1_BIT_STRING_(new|set_bit)",
+    "ASN1_STRING_(free|get0_data|length|set|type|type_new)",
+    "ASN1_TIME_to_posix",
+    "EVP_(DecodeBase64|DecodedLength|EncodeBlock|EncodedLength)",
+    "GENERAL_NAME_(free|new|set0_value)",
+    "OBJ_(cmp|obj2nid)",
+    "OPENSSL_sk_(free|new_null|num|pop|push|value)",
+    "X509V3_EXT_i2d",
+    "X509_ALGOR_(cmp|get0)",
+    "X509_EXTENSION_(free|get_(critical|data|object))",
+    "X509_NAME_ENTRY_(get_(data|object)|set)",
+    "X509_NAME_(add_entry_by_NID|entry_count|free|get_entry|new)",
+    concat!(
+        "X509_REQ_(add_extensions|free|get0_(pubkey|signature)",
+        "|get_(attr_by_NID|attr_count|extensions|subject_name|version)|new",
+        "|set_(pubkey|subject_name|version)|sign_ctx|verify)",
+    ),
+    "X509_STORE_CTX_(free|get0_(chain|param)|get_(current_cert|error)|init|new|set0_trusted_stack)",
+    "X509_STORE_(free|new)",
+    concat!(
+        "X509_VERIFY_PARAM_(clear_flags|get_flags|set1_(host|ip)",
+        "|set_(depth|flags|hostflags|purpose|time_posix|trust))",
+    ),
+    concat!(
+        "X509_(check_issued|free|get0_(notAfter|notBefore|pubkey|signature|tbs_sigalg)",
+        "|get_(ext|ext_count|extension_flags|pathlen|signature_nid)|verify_cert)",
+    ),
+    "d2i_X509(_REQ)?",
+    "i2d_X509_REQ",
+];
+
+const ALLOWED_X509_CONSTANTS: &[&str] = &[
+    "EXFLAG_(BCONS|CA|INVALID|SI)",
+    "GEN_(DNS|EMAIL|IPADD|URI)",
+    "V_ASN1_(IA5STRING|NULL|OCTET_STRING|PRINTABLESTRING|UNDEF|UTF8STRING)",
+    "X509_CHECK_FLAG_(NEVER_CHECK_SUBJECT|NO_WILDCARDS)",
+    "X509_PURPOSE_(ANY|SSL_CLIENT|SSL_SERVER)",
+    "X509_TRUST_(COMPAT|SSL_CLIENT|SSL_SERVER)",
+    concat!(
+        "X509_V_ERR_(CA_KEY_TOO_SMALL|CA_MD_TOO_WEAK",
+        "|CERT_(CHAIN_TOO_LONG|HAS_EXPIRED|NOT_YET_VALID|REJECTED|SIGNATURE_FAILURE|UNTRUSTED)",
+        "|DEPTH_ZERO_SELF_SIGNED_CERT|EC_KEY_EXPLICIT_PARAMS|EE_KEY_TOO_SMALL",
+        "|ERROR_IN_CERT_NOT_(AFTER|BEFORE)_FIELD|EXCLUDED_VIOLATION|HOSTNAME_MISMATCH",
+        "|INVALID_(CA|EXTENSION|POLICY_EXTENSION|PURPOSE)|IP_ADDRESS_MISMATCH",
+        "|KEYUSAGE_NO_(CERTSIGN|DIGITAL_SIGNATURE)|NAME_CONSTRAINTS_WITHOUT_SANS",
+        "|NO_EXPLICIT_POLICY|PATH_LENGTH_EXCEEDED|PERMITTED_VIOLATION|SELF_SIGNED_CERT_IN_CHAIN",
+        "|SUBTREE_MINMAX|UNABLE_TO_(DECODE_ISSUER_PUBLIC_KEY|DECRYPT_CERT_SIGNATURE",
+        "|GET_ISSUER_CERT(_LOCALLY)?|VERIFY_LEAF_SIGNATURE)|UNHANDLED_CRITICAL_EXTENSION",
+        "|UNSUPPORTED_(CONSTRAINT_(SYNTAX|TYPE)|NAME_SYNTAX))",
+    ),
+    "X509_V_FLAG_(CHECK_SS_SIGNATURE|NO_ALT_CHAINS|PARTIAL_CHAIN|POLICY_CHECK|TRUSTED_FIRST)",
+    "X509_V_(OK|UNABLE_TO_GET_CERTS_PUBLIC_KEY)",
+];
+
 // Excluded from universal bindings: platform-dependent parameter types or
 // architecture-specific, and unused by aws-lc-rs.
 const BLOCKED_FUNCTIONS: [&str; 9] = [
@@ -103,6 +161,12 @@ fn configure_binding_scope(mut builder: bindgen::Builder, all_bindings: bool) ->
     for header in ALLOWED_HEADERS {
         emit_warning(format!("Allowed header: {header}").as_str());
         builder = builder.allowlist_file(format!("{}{}", r".*(/|\\)openssl(/|\\)", header));
+    }
+    for function in ALLOWED_X509_FUNCTIONS {
+        builder = builder.allowlist_function(*function);
+    }
+    for constant in ALLOWED_X509_CONSTANTS {
+        builder = builder.allowlist_var(*constant);
     }
     for function in BLOCKED_FUNCTIONS {
         emit_warning(format!("Blocked function: {function}").as_str());
@@ -193,6 +257,15 @@ void PREFIX_RSA_print_fp(FILE *file);
 void PREFIX_armv8_disable_dit(void);
 void PREFIX_armv8_enable_dit(void);
 void PREFIX_SHA256(void);
+";
+
+    const X509_HEADER: &str = r"
+#define X509_V_OK 0
+#define X509_V_FLAG_IGNORE_CRITICAL 0x10
+typedef struct stack_st OPENSSL_STACK;
+OPENSSL_STACK *PREFIX_OPENSSL_sk_new_null(void);
+long PREFIX_X509_get_pathlen(void *x509);
+int PREFIX_X509_print_fp(FILE *file, void *x509);
 ";
 
     // Condensed from each libc's headers, keeping the typedef and field chains
@@ -289,10 +362,9 @@ struct tm { int tm_sec; int tm_isdst; };
         prefix: Option<&str>,
         libc_header: &[&str],
     ) -> String {
-        let header = OPENSSL_HEADER.replace(
-            "PREFIX_",
-            &prefix.map_or_else(String::new, |p| format!("{p}_")),
-        );
+        let prefix_name = prefix.map_or_else(String::new, |p| format!("{p}_"));
+        let header = OPENSSL_HEADER.replace("PREFIX_", &prefix_name);
+        let x509_header = X509_HEADER.replace("PREFIX_", &prefix_name);
         let mut builder = bindgen::Builder::default()
             .header_contents("test/openssl/mem.h", &header)
             // bindgen passes every header after the first to clang via
@@ -300,6 +372,7 @@ struct tm { int tm_sec; int tm_isdst; };
             // with real system headers, they are reached only through the
             // declarations that use them.
             .header_contents("test/libc.h", &libc_header.concat())
+            .header_contents("test/openssl/x509.h", &x509_header)
             .clang_arg(format!("--target={target}"))
             .clang_arg("-nostdinc")
             .detect_include_paths(false)
@@ -382,7 +455,14 @@ impl < T > __BindgenUnionField < T > { pub const fn new () -> Self { } }
                 for (target, bindings) in TARGETS.iter().zip(&bindings) {
                     assert_eq!(
                         declared_items(bindings),
-                        BTreeSet::from(["SHA256"]),
+                        BTreeSet::from([
+                            "OPENSSL_STACK",
+                            "OPENSSL_sk_new_null",
+                            "SHA256",
+                            "X509_V_OK",
+                            "X509_get_pathlen",
+                            "stack_st",
+                        ]),
                         "{libc} {target}: {bindings}"
                     );
                 }
@@ -410,7 +490,7 @@ impl < T > __BindgenUnionField < T > { pub const fn new () -> Self { } }
                         .iter()
                         .chain(&BLOCKED_TYPES)
                         .chain(&BLOCKED_CONSTANTS)
-                        .chain(&["SHA256"])
+                        .chain(&["SHA256", "X509_V_FLAG_IGNORE_CRITICAL", "X509_print_fp"])
                     {
                         assert!(
                             declared.contains(name),
