@@ -278,6 +278,9 @@ mod ed25519;
 pub mod encoding;
 mod endian;
 mod evp_pkey;
+#[cfg(feature = "fips")]
+pub mod fips;
+#[cfg(not(feature = "fips"))]
 mod fips;
 mod hex;
 pub mod iv;

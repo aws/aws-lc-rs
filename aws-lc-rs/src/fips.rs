@@ -1,6 +1,64 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
+//! Reports the AWS-LC FIPS service indicator for a call on the current thread.
+
+/// Observation of the AWS-LC FIPS service indicator.
+#[cfg(feature = "fips")]
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceStatus {
+    /// The indicator recorded an approved service during the call.
+    Approved,
+    /// The indicator did not report an approved service during the call.
+    NotIndicated,
+    /// The linked library did not report that FIPS mode was enabled.
+    Unavailable,
+}
+
+/// Runs `op` once and returns its value and the service indicator observation.
+///
+/// For a per-service observation, `op` should execute one synchronous AWS-LC
+/// service on the current thread. The module counts services on that thread.
+/// If `op` calls multiple services, `Approved` only says that the indicator
+/// changed during the closure. Work performed on another thread, or deferred
+/// until after the closure returns, is outside this check.
+///
+/// The closure still runs when the service indicator is unavailable. The
+/// service status is independent of the closure's return value. Consult the
+/// module's security policy when determining which services and parameters are
+/// approved for your use.
+///
+/// # Examples
+///
+/// ```
+/// use aws_lc_rs::digest;
+/// use aws_lc_rs::fips::{check_approved, ServiceStatus};
+///
+/// let (digest, status) = check_approved(|| digest::digest(&digest::SHA256, b"message"));
+/// assert_eq!(digest.as_ref().len(), 32);
+/// if aws_lc_rs::try_fips_mode().is_ok() {
+///     assert_eq!(status, ServiceStatus::Approved);
+/// } else {
+///     assert_eq!(status, ServiceStatus::Unavailable);
+/// }
+/// ```
+#[cfg(feature = "fips")]
+pub fn check_approved<T>(op: impl FnOnce() -> T) -> (T, ServiceStatus) {
+    if crate::try_fips_mode().is_err() {
+        return (op(), ServiceStatus::Unavailable);
+    }
+
+    let before = service_indicator_before_call();
+    let value = op();
+    let status = if service_indicator_after_call() != before {
+        ServiceStatus::Approved
+    } else {
+        ServiceStatus::NotIndicated
+    };
+    (value, status)
+}
+
 /// Retrieve the FIPS module service status.
 #[allow(dead_code)] // appease clippy
 #[cfg(all(feature = "fips", debug_assertions))]
@@ -60,15 +118,17 @@ pub(crate) mod indicator {
     }
 }
 
-#[cfg(all(feature = "fips", debug_assertions))]
+#[cfg(feature = "fips")]
 #[inline]
 pub(crate) fn service_indicator_before_call() -> u64 {
+    // SAFETY: This function takes no arguments and reads the thread-local indicator.
     unsafe { aws_lc::FIPS_service_indicator_before_call() }
 }
 
-#[cfg(all(feature = "fips", debug_assertions))]
+#[cfg(feature = "fips")]
 #[inline]
 pub(crate) fn service_indicator_after_call() -> u64 {
+    // SAFETY: This function takes no arguments and reads the thread-local indicator.
     unsafe { aws_lc::FIPS_service_indicator_after_call() }
 }
 
@@ -170,6 +230,58 @@ pub(crate) use assert_fips_status_indicator;
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(all(feature = "fips", not(feature = "asan")))]
+    mod check_approved {
+        use crate::digest::{digest, Context, SHA256};
+        use crate::fips::{check_approved, ServiceStatus};
+
+        #[test]
+        fn approved_digest_keeps_the_result() {
+            let mut ctx = Context::new(&SHA256);
+            ctx.update(b"message");
+            let (result, status) = check_approved(|| ctx.finish());
+            assert_eq!(result.as_ref(), digest(&SHA256, b"message").as_ref());
+            assert_eq!(status, ServiceStatus::Approved);
+        }
+
+        #[test]
+        fn unchanged_indicator_does_not_report_approval() {
+            let mut calls = 0;
+            let result = check_approved(|| {
+                calls += 1;
+                17
+            });
+            assert_eq!(calls, 1);
+            assert_eq!(result, (17, ServiceStatus::NotIndicated));
+        }
+
+        #[test]
+        fn an_approved_service_on_another_thread_does_not_count() {
+            let (other_status, status) = check_approved(|| {
+                std::thread::spawn(|| check_approved(|| digest(&SHA256, b"message")).1)
+                    .join()
+                    .unwrap()
+            });
+            assert_eq!(other_status, ServiceStatus::Approved);
+            assert_eq!(status, ServiceStatus::NotIndicated);
+        }
+    }
+
+    #[cfg(all(feature = "fips", feature = "asan"))]
+    #[test]
+    fn check_approved_reports_unavailable_in_asan_builds() {
+        use crate::fips::{check_approved, ServiceStatus};
+
+        // AWS-LC disables FIPS mode in address sanitizer builds.
+        let mut calls = 0;
+        let result = check_approved(|| {
+            calls += 1;
+            17
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(result, (17, ServiceStatus::Unavailable));
+    }
 
     #[cfg(all(feature = "fips", debug_assertions))]
     #[test]
