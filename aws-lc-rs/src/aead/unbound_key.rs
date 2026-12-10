@@ -137,16 +137,16 @@ impl UnboundKey {
     ) -> Result<(), Unspecified> {
         self.check_per_nonce_max_bytes(in_ciphertext_len)?;
 
-        // ensure that the lengths match
-        if in_ciphertext_len != out_plaintext_len {
+        // Checked here because the AEAD's error path would zero `out_plaintext`.
+        if in_ciphertext_len != out_plaintext_len || in_tag.len() != self.algorithm().tag_len() {
             return Err(Unspecified);
         }
 
-        unsafe {
-            let aead_ctx = self.ctx.as_ref();
-            let nonce = nonce.as_ref();
+        let aead_ctx = self.ctx.as_ref();
+        let nonce = nonce.as_ref();
 
-            if 1 != EVP_AEAD_CTX_open_gather(
+        if 1 != indicator_check!(unsafe {
+            EVP_AEAD_CTX_open_gather(
                 aead_ctx.as_const_ptr(),
                 out_plaintext,
                 nonce.as_ptr(),
@@ -157,11 +157,11 @@ impl UnboundKey {
                 in_tag.len(),
                 aad.as_ptr(),
                 aad.len(),
-            ) {
-                return Err(Unspecified);
-            }
-            Ok(())
+            )
+        }) {
+            return Err(Unspecified);
         }
+        Ok(())
     }
 
     #[inline]
