@@ -89,4 +89,4 @@ pkg-config = { workspace = true }
 regex.workspace = true
 
 [package.metadata.aws-lc-fips-sys]
-commit-hash = "feb4ad953678b41b75bb46b672c3c9cef4e73faf"
+commit-hash = "7b7946806835dd6cff5039c55bc5dd0fcd92efbe"
