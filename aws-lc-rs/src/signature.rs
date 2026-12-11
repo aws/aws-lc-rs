@@ -51,6 +51,13 @@
 //! the caller the responsibility of ensuring the digest really is the hash of
 //! the intended message.
 //!
+//! ML-DSA does not participate in that flow, because what it signs is not a hash
+//! of the message alone: it is a key-dependent representative `mu` derived from
+//! both the public key and the message, so a [`Digest`] cannot express it. With
+//! the `unstable` feature, the `signature::ml_dsa` module derives `mu`
+//! incrementally, and `PqdsaKeyPair::sign_external_mu` and
+//! `PqdsaVerifier::verify_external_mu` sign and verify it separately.
+//!
 //! This module is optimized for signing messages that are available in full,
 //! rather than streaming or incrementally-hashed large messages.
 //!
@@ -136,10 +143,9 @@
 //! Signing and verification use the "pure" ML-DSA mode. By default the context
 //! string is empty; a context string of up to 255 bytes may be supplied with
 //! `PqdsaKeyPair::sign_with_context` and `PqdsaVerifier::verify_with_context`,
-//! both of which require the `unstable` feature. The pre-hash (HashML-DSA) mode
-//! is not supported, and neither is the "external mu" variant, in which the
-//! message representative `mu` is computed separately and signed or verified in
-//! place of the message.
+//! both of which require the `unstable` feature. The same feature supports the
+//! "external mu" variant through `signature::ml_dsa`. This is not the pre-hash
+//! (HashML-DSA) mode, which is not supported.
 //!
 //! The public key may be provided either as the raw public key bytes or as a
 //! DER-encoded X.509 `SubjectPublicKeyInfo` structure; both encodings are
@@ -355,6 +361,10 @@ pub use crate::ed25519::{
     Ed25519KeyPair, EdDSAParameters, PublicKey as Ed25519PublicKey, Seed as Ed25519Seed,
     ED25519_PUBLIC_KEY_LEN,
 };
+#[cfg(feature = "unstable")]
+#[cfg_attr(aws_lc_rs_docsrs, doc(cfg(feature = "unstable")))]
+pub mod ml_dsa;
+
 pub use crate::pqdsa::key_pair::{PqdsaKeyPair, PqdsaPrivateKey};
 #[cfg(feature = "unstable")]
 pub use crate::pqdsa::signature::PqdsaVerifier;

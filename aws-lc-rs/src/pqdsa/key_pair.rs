@@ -6,6 +6,8 @@ use crate::aws_lc::{
 };
 use crate::encoding::{AsDer, AsRawBytes, Pkcs8V1Der, PqdsaPrivateKeyRaw, PqdsaSeedRaw};
 use crate::error::{KeyRejected, Unspecified};
+#[cfg(feature = "unstable")]
+use crate::evp_pkey::No_EVP_PKEY_CTX_consumer;
 use crate::pkcs8;
 use crate::pkcs8::{Document, Version};
 #[cfg(feature = "unstable")]
@@ -13,6 +15,8 @@ use crate::pqdsa::signature::PqdsaVerifier;
 use crate::pqdsa::signature::{PqdsaSigningAlgorithm, PublicKey};
 use crate::pqdsa::{signature_context_consumer, validate_pqdsa_evp_key};
 use crate::ptr::LcPtr;
+#[cfg(feature = "unstable")]
+use crate::signature::ml_dsa::ExternalMu;
 use crate::signature::KeyPair;
 #[cfg(feature = "unstable")]
 use crate::signature::MAX_SIGNATURE_CONTEXT_LEN;
@@ -336,6 +340,64 @@ impl PqdsaKeyPair {
         self.sign_context(msg, context, signature)
     }
 
+    /// Signs a separately derived ML-DSA message representative `mu` ("external mu"), without
+    /// the message or context. The signature is written to the `signature` slice provided,
+    /// which must be at least [`PqdsaSigningAlgorithm::signature_len`] bytes long. It returns
+    /// the length of the signature on success.
+    ///
+    /// For a `mu` correctly derived under this key, the result is an ordinary ML-DSA signature
+    /// over that message and context. A `mu` derived with
+    /// [`MuContext`](crate::signature::ml_dsa::MuContext) is checked against this key; for an
+    /// [imported value](ExternalMu::import_less_safe), the caller must establish its
+    /// provenance. See [`crate::signature::ml_dsa`].
+    ///
+    /// To sign a message that is streamed, or too large to hold in memory, derive `mu` under
+    /// this key pair's own public key:
+    ///
+    /// ```
+    /// # fn main() -> Result<(), aws_lc_rs::error::Unspecified> {
+    /// use aws_lc_rs::signature::ml_dsa::MuContext;
+    /// use aws_lc_rs::signature::{PqdsaKeyPair, PqdsaVerifier, ML_DSA_65_SIGNING};
+    ///
+    /// let key_pair = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING)?;
+    /// let verifier = PqdsaVerifier::from(&key_pair);
+    ///
+    /// let mut mu_context = MuContext::new(&verifier)?;
+    /// for chunk in [&b"a streamed "[..], b"message"] {
+    ///     mu_context.update(chunk)?;
+    /// }
+    /// let mu = mu_context.finish()?;
+    ///
+    /// let mut signature = vec![0; key_pair.algorithm().signature_len()];
+    /// let signature_len = key_pair.sign_external_mu(&mu, &mut signature)?;
+    /// signature.truncate(signature_len);
+    ///
+    /// // The result is an ordinary ML-DSA signature over the whole message.
+    /// verifier.verify(b"a streamed message", &signature)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// Returns `Unspecified` if `mu` was derived for a different algorithm or under a different
+    /// key, if `signature` is too small, or if signing fails.
+    //
+    // # FIPS
+    // Approved for all supported algorithms: ML-DSA-44, ML-DSA-65, ML-DSA-87.
+    #[cfg(feature = "unstable")]
+    pub fn sign_external_mu(
+        &self,
+        mu: &ExternalMu,
+        signature: &mut [u8],
+    ) -> Result<usize, Unspecified> {
+        if mu.algorithm() != self.algorithm.verification_algorithm() {
+            return Err(Unspecified);
+        }
+        self.sign_into(signature, |evp_pkey| {
+            evp_pkey.sign_digest(mu.into(), No_EVP_PKEY_CTX_consumer)
+        })
+    }
+
     /// Shared implementation of [`Self::sign`] and [`Self::sign_with_context`].
     fn sign_context(
         &self,
@@ -343,13 +405,23 @@ impl PqdsaKeyPair {
         context: &[u8],
         signature: &mut [u8],
     ) -> Result<usize, Unspecified> {
+        self.sign_into(signature, |evp_pkey| {
+            evp_pkey.sign(msg, None, Some(signature_context_consumer(context)))
+        })
+    }
+
+    /// Checks that `signature` can hold a signature, produces one with `sign`, and copies it
+    /// into `signature`.
+    fn sign_into(
+        &self,
+        signature: &mut [u8],
+        sign: impl FnOnce(&LcPtr<EVP_PKEY>) -> Result<Box<[u8]>, Unspecified>,
+    ) -> Result<usize, Unspecified> {
         let sig_length = self.algorithm.signature_len();
         if signature.len() < sig_length {
             return Err(Unspecified);
         }
-        let sig_bytes = self
-            .evp_pkey
-            .sign(msg, None, Some(signature_context_consumer(context)))?;
+        let sig_bytes = sign(&self.evp_pkey)?;
         // Signatures have a fixed length for every supported algorithm. Return an error,
         // rather than let `copy_from_slice` panic, if that ever fails to hold.
         if sig_bytes.len() != sig_length {
