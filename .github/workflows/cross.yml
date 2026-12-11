@@ -394,6 +394,7 @@ jobs:
 
   cargo-xwin:
     if: github.repository_owner == 'aws'
+    name: cargo-xwin (${{ matrix.host }}, ${{ matrix.target }}, ${{ matrix.crt_static }})
     runs-on: ${{ matrix.host }}
     strategy:
       fail-fast: false
@@ -409,6 +410,15 @@ jobs:
         crt_static:
           - "0"
           - "1"
+        event: [ "${{ github.event_name }}" ]
+        exclude:
+          - host: macos-latest
+            event: pull_request
+        include:
+          # Restores one row on PRs and matches an existing row on pushes.
+          - host: macos-latest
+            target: x86_64-pc-windows-msvc
+            crt_static: "0"
     steps:
       - name: Install build dependencies
         if: matrix.host == 'ubuntu-latest'
@@ -809,3 +819,11 @@ jobs:
         run: cargo build --verbose --release -p aws-lc-rs
       - name: Test
         run: cargo test --verbose -p aws-lc-rs
+
+  pr-matrix-gate:
+    name: cross PR matrix
+    if: always() && github.repository_owner == 'aws' && github.event_name == 'pull_request'
+    needs: cargo-xwin
+    uses: ./.github/workflows/require-matrix-success.yml
+    with:
+      results: ${{ toJSON(needs.*.result) }}

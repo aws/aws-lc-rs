@@ -34,6 +34,11 @@ jobs:
           - x86_64-unknown-linux-gnu
           - aarch64-unknown-linux-gnu
           - arm-unknown-linux-gnueabihf
+        event: [ "${{ github.event_name }}" ]
+        exclude:
+          # On PRs, macOS only builds the Darwin targets included below.
+          - host: macos-latest
+            event: pull_request
         include:
           - host: macos-latest
             target: aarch64-apple-darwin
@@ -63,3 +68,11 @@ jobs:
         run: cargo zigbuild -p aws-lc-rs --target ${{ matrix.target }}
       - name: cargo zigbuild (release)
         run: cargo zigbuild -p aws-lc-rs --release --target ${{ matrix.target }}
+
+  pr-matrix-gate:
+    name: zig PR matrix
+    if: always() && github.repository_owner == 'aws' && github.event_name == 'pull_request'
+    needs: cargo-zigbuild
+    uses: ./.github/workflows/require-matrix-success.yml
+    with:
+      results: ${{ toJSON(needs.*.result) }}

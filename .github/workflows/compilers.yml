@@ -398,7 +398,10 @@ jobs:
         os: [ ubuntu-latest, ubuntu-24.04-arm, macos-15-intel, macos-latest, windows-latest, windows-11-arm ]
         c_std: [ "11", "99" ]
         cmake: [ '0', '1' ]
+        event: [ "${{ github.event_name }}" ]
         exclude:
+          - os: macos-15-intel
+            event: pull_request
           - os: windows-latest
             cmake: 0
           - os: windows-11-arm
@@ -417,3 +420,11 @@ jobs:
           AWS_LC_SYS_PREBUILT_NASM: 1
           AWS_LC_SYS_C_STD: ${{ matrix.c_std }}
         run: cargo test --all-targets --features unstable
+
+  pr-matrix-gate:
+    name: compilers PR matrix
+    if: always() && github.repository_owner == 'aws' && github.event_name == 'pull_request'
+    needs: aws-lc-rs-c-std-test
+    uses: ./.github/workflows/require-matrix-success.yml
+    with:
+      results: ${{ toJSON(needs.*.result) }}
