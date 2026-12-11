@@ -382,11 +382,13 @@ jobs:
           submodules: 'recursive'
           lfs: true
 
-      - if: ${{ startsWith(matrix.os, 'macos-') }}
+      - if: ${{ matrix.os == 'macos-15-intel' }}
+        run: echo "LIBCLANG_PATH=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib" >> "$GITHUB_ENV"
+      - if: ${{ matrix.os == 'macos-latest' }}
         run: |
           brew install llvm
-          echo 'LIBCLANG_PATH=${{ (matrix.os == 'macos-15-intel' && '/usr/local') || '/opt/homebrew' }}/opt/llvm/lib' >> $GITHUB_ENV
-          echo 'LLVM_CONFIG_PATH=${{ (matrix.os == 'macos-15-intel' && '/usr/local') || '/opt/homebrew' }}/opt/llvm/bin/llvm-config' >> $GITHUB_ENV
+          echo 'LIBCLANG_PATH=/opt/homebrew/opt/llvm/lib' >> "$GITHUB_ENV"
+          echo 'LLVM_CONFIG_PATH=/opt/homebrew/opt/llvm/bin/llvm-config' >> "$GITHUB_ENV"
       - name: Install NASM on Windows
         if: runner.os == 'Windows'
         uses: ilammy/setup-nasm@v1

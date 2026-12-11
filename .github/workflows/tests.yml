@@ -115,11 +115,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: 'recursive'
-      - if: ${{ startsWith(matrix.os, 'macos-') }}
+      - if: ${{ matrix.os == 'macos-15-intel' }}
+        run: echo "LIBCLANG_PATH=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib" >> "$GITHUB_ENV"
+      - if: ${{ matrix.os == 'macos-latest' }}
         run: |
           brew install llvm
-          echo 'LIBCLANG_PATH=${{ (matrix.os == 'macos-15-intel' && '/usr/local') || '/opt/homebrew' }}/opt/llvm/lib' >> $GITHUB_ENV
-          echo 'LLVM_CONFIG_PATH=${{ (matrix.os == 'macos-15-intel' && '/usr/local') || '/opt/homebrew' }}/opt/llvm/bin/llvm-config' >> $GITHUB_ENV
+          echo 'LIBCLANG_PATH=/opt/homebrew/opt/llvm/lib' >> "$GITHUB_ENV"
+          echo 'LLVM_CONFIG_PATH=/opt/homebrew/opt/llvm/bin/llvm-config' >> "$GITHUB_ENV"
       - name: Install Rust toolchain
         run: |
           rustup toolchain install ${{ matrix.rust }} --profile minimal --no-self-update
@@ -695,11 +697,13 @@ jobs:
         run: |
           rustup toolchain install ${{ env.RUST_NIGHTLY_TOOLCHAIN }} --profile minimal --component rust-src --no-self-update
           rustup default ${{ env.RUST_NIGHTLY_TOOLCHAIN }}
-      - if: ${{ startsWith(matrix.os, 'macos-') }}
+      - if: ${{ matrix.os == 'macos-15-intel' }}
+        run: echo "LIBCLANG_PATH=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib" >> "$GITHUB_ENV"
+      - if: ${{ matrix.os == 'macos-latest' }}
         run: |
           brew install llvm
-          echo 'LIBCLANG_PATH=${{ (matrix.os == 'macos-15-intel' && '/usr/local') || '/opt/homebrew' }}/opt/llvm/lib' >> $GITHUB_ENV
-          echo 'LLVM_CONFIG_PATH=${{ (matrix.os == 'macos-15-intel' && '/usr/local') || '/opt/homebrew' }}/opt/llvm/bin/llvm-config' >> $GITHUB_ENV
+          echo 'LIBCLANG_PATH=/opt/homebrew/opt/llvm/lib' >> "$GITHUB_ENV"
+          echo 'LLVM_CONFIG_PATH=/opt/homebrew/opt/llvm/bin/llvm-config' >> "$GITHUB_ENV"
       - uses: actions/setup-go@v7
         with:
           go-version: '>=1.18'
