@@ -531,7 +531,7 @@ pub const AWSLC_VERSION_NAME: &[u8; 7] = b"AWS-LC\0";
 pub const OPENSSL_VERSION_NUMBER: i32 = 269488255;
 pub const SSLEAY_VERSION_NUMBER: i32 = 269488255;
 pub const AWSLC_API_VERSION: i32 = 35;
-pub const AWSLC_VERSION_NUMBER_STRING: &[u8; 6] = b"4.2.0\0";
+pub const AWSLC_VERSION_NUMBER_STRING: &[u8; 6] = b"4.3.0\0";
 pub const AES_ENCRYPT: i32 = 1;
 pub const AES_DECRYPT: i32 = 0;
 pub const AES_MAXNR: i32 = 14;
@@ -552,7 +552,7 @@ pub const CRYPTO_LOCK: i32 = 1;
 pub const CRYPTO_UNLOCK: i32 = 2;
 pub const CRYPTO_READ: i32 = 4;
 pub const CRYPTO_WRITE: i32 = 8;
-pub const OPENSSL_VERSION_TEXT: &[u8; 41] = b"OpenSSL 1.1.1 (compatible; AWS-LC 4.2.0)\0";
+pub const OPENSSL_VERSION_TEXT: &[u8; 41] = b"OpenSSL 1.1.1 (compatible; AWS-LC 4.3.0)\0";
 pub const OPENSSL_VERSION: i32 = 0;
 pub const OPENSSL_CFLAGS: i32 = 1;
 pub const OPENSSL_BUILT_ON: i32 = 2;
@@ -572,6 +572,8 @@ pub const OPENSSL_INIT_NO_ADD_ALL_DIGESTS: i32 = 0;
 pub const OPENSSL_INIT_LOAD_CONFIG: i32 = 0;
 pub const OPENSSL_INIT_NO_LOAD_CONFIG: i32 = 0;
 pub const OPENSSL_INIT_ENGINE_ALL_BUILTIN: i32 = 0;
+pub const OPENSSL_INIT_ATFORK: i32 = 0;
+pub const OPENSSL_INIT_NO_ATEXIT: i32 = 0;
 pub const CRYPTO_MEM_CHECK_ON: i32 = 0;
 pub const ERR_FLAG_STRING: i32 = 1;
 pub const ERR_FLAG_MALLOCED: i32 = 2;
@@ -4406,7 +4408,7 @@ pub const RIPEMD160_CBLOCK: i32 = 64;
 pub const RIPEMD160_LBLOCK: i32 = 16;
 pub const RIPEMD160_DIGEST_LENGTH: i32 = 20;
 pub const AWSLC_MODE_STRING: &[u8; 8] = b"AWS-LC \0";
-pub const AWSLC_VERSION_STRING: &[u8; 13] = b"AWS-LC 4.2.0\0";
+pub const AWSLC_VERSION_STRING: &[u8; 13] = b"AWS-LC 4.3.0\0";
 pub const EVP_KDF_SSHKDF_TYPE_INITIAL_IV_CLI_TO_SRV: i32 = 65;
 pub const EVP_KDF_SSHKDF_TYPE_INITIAL_IV_SRV_TO_CLI: i32 = 66;
 pub const EVP_KDF_SSHKDF_TYPE_ENCRYPTION_KEY_CLI_TO_SRV: i32 = 67;
@@ -4430,7 +4432,6 @@ pub const TRUST_TOKEN_R_BAD_VALIDITY_CHECK: i32 = 111;
 pub const TRUST_TOKEN_R_NO_SRR_KEY_CONFIGURED: i32 = 112;
 pub const TRUST_TOKEN_R_INVALID_METADATA_KEY: i32 = 113;
 pub const TRUST_TOKEN_R_INVALID_PROOF: i32 = 114;
-pub type __uint64_t = ::std::os::raw::c_ulong;
 pub type __off_t = ::std::os::raw::c_long;
 pub type __off64_t = ::std::os::raw::c_long;
 pub type __time_t = ::std::os::raw::c_long;
@@ -5249,8 +5250,7 @@ pub struct _IO_FILE {
     pub _markers: *mut _IO_marker,
     pub _chain: *mut _IO_FILE,
     pub _fileno: ::std::os::raw::c_int,
-    pub _bitfield_1: __BindgenBitfieldUnit<[u8; 3usize]>,
-    pub _short_backupbuf: [::std::os::raw::c_char; 1usize],
+    pub _flags2: ::std::os::raw::c_int,
     pub _old_offset: __off_t,
     pub _cur_column: ::std::os::raw::c_ushort,
     pub _vtable_offset: ::std::os::raw::c_schar,
@@ -5261,11 +5261,9 @@ pub struct _IO_FILE {
     pub _wide_data: *mut _IO_wide_data,
     pub _freeres_list: *mut _IO_FILE,
     pub _freeres_buf: *mut ::std::os::raw::c_void,
-    pub _prevchain: *mut *mut _IO_FILE,
+    pub __pad5: usize,
     pub _mode: ::std::os::raw::c_int,
-    pub _unused3: ::std::os::raw::c_int,
-    pub _total_written: __uint64_t,
-    pub _unused2: [::std::os::raw::c_char; 8usize],
+    pub _unused2: [::std::os::raw::c_char; 20usize],
 }
 #[test]
 fn bindgen_test_layout__IO_FILE() {
@@ -5357,9 +5355,9 @@ fn bindgen_test_layout__IO_FILE() {
         "Offset of field: _IO_FILE::_fileno"
     );
     assert_eq!(
-        unsafe { ::std::ptr::addr_of!((*ptr)._short_backupbuf) as usize - ptr as usize },
-        119usize,
-        "Offset of field: _IO_FILE::_short_backupbuf"
+        unsafe { ::std::ptr::addr_of!((*ptr)._flags2) as usize - ptr as usize },
+        116usize,
+        "Offset of field: _IO_FILE::_flags2"
     );
     assert_eq!(
         unsafe { ::std::ptr::addr_of!((*ptr)._old_offset) as usize - ptr as usize },
@@ -5412,9 +5410,9 @@ fn bindgen_test_layout__IO_FILE() {
         "Offset of field: _IO_FILE::_freeres_buf"
     );
     assert_eq!(
-        unsafe { ::std::ptr::addr_of!((*ptr)._prevchain) as usize - ptr as usize },
+        unsafe { ::std::ptr::addr_of!((*ptr).__pad5) as usize - ptr as usize },
         184usize,
-        "Offset of field: _IO_FILE::_prevchain"
+        "Offset of field: _IO_FILE::__pad5"
     );
     assert_eq!(
         unsafe { ::std::ptr::addr_of!((*ptr)._mode) as usize - ptr as usize },
@@ -5422,18 +5420,8 @@ fn bindgen_test_layout__IO_FILE() {
         "Offset of field: _IO_FILE::_mode"
     );
     assert_eq!(
-        unsafe { ::std::ptr::addr_of!((*ptr)._unused3) as usize - ptr as usize },
-        196usize,
-        "Offset of field: _IO_FILE::_unused3"
-    );
-    assert_eq!(
-        unsafe { ::std::ptr::addr_of!((*ptr)._total_written) as usize - ptr as usize },
-        200usize,
-        "Offset of field: _IO_FILE::_total_written"
-    );
-    assert_eq!(
         unsafe { ::std::ptr::addr_of!((*ptr)._unused2) as usize - ptr as usize },
-        208usize,
+        196usize,
         "Offset of field: _IO_FILE::_unused2"
     );
 }
@@ -5444,53 +5432,6 @@ impl Default for _IO_FILE {
             ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
             s.assume_init()
         }
-    }
-}
-impl _IO_FILE {
-    #[inline]
-    #[allow(unnecessary_transmutes)]
-    pub fn _flags2(&self) -> ::std::os::raw::c_int {
-        unsafe { ::std::mem::transmute(self._bitfield_1.get_const::<0usize, 24u8>() as u32) }
-    }
-    #[inline]
-    #[allow(unnecessary_transmutes)]
-    pub fn set__flags2(&mut self, val: ::std::os::raw::c_int) {
-        unsafe {
-            let val: u32 = ::std::mem::transmute(val);
-            self._bitfield_1.set_const::<0usize, 24u8>(val as u64)
-        }
-    }
-    #[inline]
-    #[allow(unnecessary_transmutes)]
-    pub unsafe fn _flags2_raw(this: *const Self) -> ::std::os::raw::c_int {
-        unsafe {
-            ::std::mem::transmute(
-                <__BindgenBitfieldUnit<[u8; 3usize]>>::raw_get_const::<0usize, 24u8>(
-                    ::std::ptr::addr_of!((*this)._bitfield_1),
-                ) as u32,
-            )
-        }
-    }
-    #[inline]
-    #[allow(unnecessary_transmutes)]
-    pub unsafe fn set__flags2_raw(this: *mut Self, val: ::std::os::raw::c_int) {
-        unsafe {
-            let val: u32 = ::std::mem::transmute(val);
-            <__BindgenBitfieldUnit<[u8; 3usize]>>::raw_set_const::<0usize, 24u8>(
-                ::std::ptr::addr_of_mut!((*this)._bitfield_1),
-                val as u64,
-            )
-        }
-    }
-    #[inline]
-    #[allow(unnecessary_transmutes)]
-    pub fn new_bitfield_1(_flags2: ::std::os::raw::c_int) -> __BindgenBitfieldUnit<[u8; 3usize]> {
-        let mut __bindgen_bitfield_unit: __BindgenBitfieldUnit<[u8; 3usize]> = Default::default();
-        __bindgen_bitfield_unit.set_const::<0usize, 24u8>({
-            let _flags2: u32 = unsafe { ::std::mem::transmute(_flags2) };
-            _flags2 as u64
-        });
-        __bindgen_bitfield_unit
     }
 }
 pub type va_list = __gnuc_va_list;
