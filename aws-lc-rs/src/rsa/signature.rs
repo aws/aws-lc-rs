@@ -239,11 +239,6 @@ impl RsaParameters {
     pub const fn pss_salt_length(&self) -> RsaPssSaltLength {
         self.pss_salt_length
     }
-
-    #[inline]
-    pub(crate) fn bit_size_range(&self) -> RangeInclusive<u32> {
-        self.min_modulus_bits..=self.max_modulus_bits
-    }
 }
 
 impl ParsedVerificationAlgorithm for RsaParameters {
@@ -253,16 +248,7 @@ impl ParsedVerificationAlgorithm for RsaParameters {
         msg: &[u8],
         signature: &[u8],
     ) -> Result<(), Unspecified> {
-        let evp_pkey = public_key.key();
-        verify_rsa_signature(
-            self.digest_algorithm(),
-            self.padding(),
-            self.pss_salt_length,
-            evp_pkey,
-            msg,
-            signature,
-            &self.bit_size_range(),
-        )
+        verify_rsa_signature(self, public_key.key(), msg, signature)
     }
 
     fn parsed_verify_digest_sig(
@@ -271,16 +257,7 @@ impl ParsedVerificationAlgorithm for RsaParameters {
         digest: &Digest,
         signature: &[u8],
     ) -> Result<(), Unspecified> {
-        let evp_pkey = public_key.key();
-        verify_rsa_digest_signature(
-            self.digest_algorithm(),
-            self.padding(),
-            self.pss_salt_length,
-            evp_pkey,
-            digest,
-            signature,
-            &self.bit_size_range(),
-        )
+        verify_rsa_digest_signature(self, public_key.key(), digest, signature)
     }
 }
 
@@ -306,15 +283,7 @@ impl VerificationAlgorithm for RsaParameters {
         signature: &[u8],
     ) -> Result<(), Unspecified> {
         let evp_pkey = parse_rsa_public_key(public_key)?;
-        verify_rsa_signature(
-            self.digest_algorithm(),
-            self.padding(),
-            self.pss_salt_length,
-            &evp_pkey,
-            msg,
-            signature,
-            &self.bit_size_range(),
-        )
+        verify_rsa_signature(self, &evp_pkey, msg, signature)
     }
 
     fn verify_digest_sig(
@@ -324,15 +293,7 @@ impl VerificationAlgorithm for RsaParameters {
         signature: &[u8],
     ) -> Result<(), Unspecified> {
         let evp_pkey = parse_rsa_public_key(public_key)?;
-        verify_rsa_digest_signature(
-            self.digest_algorithm(),
-            self.padding(),
-            self.pss_salt_length,
-            &evp_pkey,
-            digest,
-            signature,
-            &self.bit_size_range(),
-        )
+        verify_rsa_digest_signature(self, &evp_pkey, digest, signature)
     }
 }
 
@@ -733,42 +694,39 @@ pub(super) fn configure_signature_padding(
 }
 
 #[inline]
-pub(crate) fn verify_rsa_signature(
-    algorithm: &'static digest::Algorithm,
-    padding: RsaSignaturePadding,
-    pss_salt_length: RsaPssSaltLength,
+pub(super) fn verify_rsa_signature(
+    params: &RsaParameters,
     public_key: &LcPtr<EVP_PKEY>,
     msg: &[u8],
     signature: &[u8],
-    allowed_bit_size: &RangeInclusive<u32>,
 ) -> Result<(), Unspecified> {
-    if !allowed_bit_size.contains(&public_key.as_const().key_size_bits().try_into()?) {
-        return Err(Unspecified);
-    }
+    params.validate_key_size(public_key)?;
 
-    let padding_fn =
-        |pctx| configure_signature_padding(pctx, padding, pss_salt_length, algorithm, public_key);
-    public_key.verify(msg, Some(algorithm), Some(padding_fn), signature)
+    let padding_fn = |pctx| {
+        configure_signature_padding(
+            pctx,
+            params.padding,
+            params.pss_salt_length,
+            params.digest_alg,
+            public_key,
+        )
+    };
+    public_key.verify(msg, Some(params.digest_alg), Some(padding_fn), signature)
 }
 
 #[inline]
-pub(crate) fn verify_rsa_digest_signature(
-    algorithm: &'static digest::Algorithm,
-    padding: RsaSignaturePadding,
-    pss_salt_length: RsaPssSaltLength,
+fn verify_rsa_digest_signature(
+    params: &RsaParameters,
     public_key: &LcPtr<EVP_PKEY>,
     digest: &Digest,
     signature: &[u8],
-    allowed_bit_size: &RangeInclusive<u32>,
 ) -> Result<(), Unspecified> {
     // Enforced here so no caller can omit it; the ctx below is configured from `digest`.
-    if algorithm != digest.algorithm() {
+    if params.digest_alg != digest.algorithm() {
         return Err(Unspecified);
     }
 
-    if !allowed_bit_size.contains(&public_key.as_const().key_size_bits().try_into()?) {
-        return Err(Unspecified);
-    }
+    params.validate_key_size(public_key)?;
 
     let padding_fn = Some({
         |pctx: *mut EVP_PKEY_CTX| {
@@ -776,7 +734,13 @@ pub(crate) fn verify_rsa_digest_signature(
             if 1 != unsafe { EVP_PKEY_CTX_set_signature_md(pctx, evp_md.as_const_ptr()) } {
                 return Err(());
             }
-            configure_signature_padding(pctx, padding, pss_salt_length, algorithm, public_key)
+            configure_signature_padding(
+                pctx,
+                params.padding,
+                params.pss_salt_length,
+                params.digest_alg,
+                public_key,
+            )
         }
     });
 

@@ -540,8 +540,9 @@ impl ParsedPublicKey {
     ///
     /// # Errors
     /// `KeyRejected` if the public key bytes are malformed, have the wrong key type or curve,
-    /// or have an RSA modulus outside the selected algorithm's accepted range. Other RSA-PSS
-    /// key restrictions are checked when verifying a signature.
+    /// or have an RSA modulus outside the selected algorithm's accepted range. An
+    /// `id-RSASSA-PSS` key's restriction to PSS padding, and any digest or salt-length
+    /// parameters encoded in it, are checked only when verifying a signature.
     ///
     /// # Examples
     ///
@@ -776,8 +777,9 @@ impl<B: AsRef<[u8]>> UnparsedPublicKey<B> {
     ///
     /// # Errors
     /// `KeyRejected` if the public key bytes are malformed, have the wrong key type or curve,
-    /// or have an RSA modulus outside the selected algorithm's accepted range. Other RSA-PSS
-    /// key restrictions are checked when verifying a signature.
+    /// or have an RSA modulus outside the selected algorithm's accepted range. An
+    /// `id-RSASSA-PSS` key's restriction to PSS padding, and any digest or salt-length
+    /// parameters encoded in it, are checked only when verifying a signature.
     pub fn parse(&self) -> Result<ParsedPublicKey, KeyRejected> {
         parse_public_key(self.bytes.as_ref(), self.algorithm)
     }
