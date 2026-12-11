@@ -86,4 +86,4 @@ bindgen = { workspace = true, optional = true }
 pkg-config = { workspace = true }
 
 [package.metadata.aws-lc-sys]
-commit-hash = "4378134b6206a0a0fa62f31367d0729ca0780e4c"
+commit-hash = "aadfbaa4c5d9ca44715cba9848157354c56c21bb"

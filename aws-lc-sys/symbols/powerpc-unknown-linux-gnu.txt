@@ -504,7 +504,6 @@ BN_ucmp
 BN_usub
 BN_value_one
 BN_zero
-BORINGSSL_function_hit
 BORINGSSL_self_test
 BUF_MEM_append
 BUF_MEM_free
@@ -1576,7 +1575,9 @@ KEM_KEY_get0_kem
 KEM_KEY_get0_secret_key
 KEM_KEY_init
 KEM_KEY_new
+KEM_KEY_set_raw_expanded_secret_key
 KEM_KEY_set_raw_key
+KEM_KEY_set_raw_keypair_from_both
 KEM_KEY_set_raw_keypair_from_seed
 KEM_KEY_set_raw_public_key
 KEM_KEY_set_raw_secret_key

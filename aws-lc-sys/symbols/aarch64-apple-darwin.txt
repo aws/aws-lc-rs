@@ -755,7 +755,6 @@ bn_wexpand
 bn_words_to_big_endian
 bn_words_to_little_endian
 BN_zero
-BORINGSSL_function_hit
 BORINGSSL_self_test
 boringssl_self_test_hmac_sha256
 boringssl_self_test_sha256
@@ -2359,7 +2358,9 @@ KEM_KEY_get0_kem
 KEM_KEY_get0_secret_key
 KEM_KEY_init
 KEM_KEY_new
+KEM_KEY_set_raw_expanded_secret_key
 KEM_KEY_set_raw_key
+KEM_KEY_set_raw_keypair_from_both
 KEM_KEY_set_raw_keypair_from_seed
 KEM_KEY_set_raw_public_key
 KEM_KEY_set_raw_secret_key
