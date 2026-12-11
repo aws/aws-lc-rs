@@ -695,14 +695,13 @@ where
     /// [`crate::signature::RSA_PKCS1_2048_8192_SHA256`] or
     /// [`crate::signature::RSA_PSS_2048_8192_SHA256`].
     ///
-    /// Note that the algorithm's accepted key-size range is *not* enforced at
-    /// this point; that check is deferred to
-    /// [`crate::signature::ParsedPublicKey::verify_sig`], matching the
-    /// behavior of [`crate::signature::ParsedPublicKey::new`].
+    /// The algorithm's accepted key-size range is enforced during construction;
+    /// signature verification is performed separately.
     ///
     /// # Errors
-    /// `KeyRejected` if `self` does not form a valid RSA public key. This
-    /// includes `InvalidEncoding` when a component is empty or has a leading
+    /// `KeyRejected` if `self` does not form a valid RSA public key or its modulus
+    /// is outside `params`' accepted key-size range. Errors include
+    /// `InvalidEncoding` when a component is empty or has a leading
     /// zero byte, and `InconsistentComponents` when `n` or `e` is not a valid
     /// RSA public component (for example, an even `n`, an even `e`, `e = 1`,
     /// or an `e` longer than 33 bits).
@@ -732,9 +731,7 @@ where
         params: &'static RsaParameters,
     ) -> Result<crate::signature::ParsedPublicKey, KeyRejected> {
         let pkey = self.build_rsa()?;
-        Ok(crate::signature::ParsedPublicKey::from_rsa_evp_pkey(
-            params, pkey,
-        )?)
+        crate::signature::ParsedPublicKey::from_rsa_evp_pkey(params, pkey)
     }
 }
 

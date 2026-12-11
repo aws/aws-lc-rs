@@ -12,7 +12,7 @@ use crate::aws_lc::{
 };
 
 use crate::digest::{self, match_digest_type, Digest};
-use crate::error::Unspecified;
+use crate::error::{KeyRejected, Unspecified};
 use crate::ptr::LcPtr;
 use crate::rsa::key::{parse_rsa_public_key, KeySize};
 use crate::sealed::Sealed;
@@ -205,6 +205,18 @@ impl RsaParameters {
             (PSS, KeySize::Rsa4096) => by_digest!(PSS, 4096),
             (PSS, KeySize::Rsa8192) => by_digest!(PSS, 8192),
         }
+    }
+
+    pub(crate) fn validate_key_size(&self, key: &LcPtr<EVP_PKEY>) -> Result<(), KeyRejected> {
+        let bits =
+            u32::try_from(key.as_const().key_size_bits()).map_err(|_| KeyRejected::too_large())?;
+        if bits < self.min_modulus_bits {
+            return Err(KeyRejected::too_small());
+        }
+        if bits > self.max_modulus_bits {
+            return Err(KeyRejected::too_large());
+        }
+        Ok(())
     }
 
     /// The digest algorithm used to hash the message.

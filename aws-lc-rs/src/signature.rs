@@ -539,8 +539,9 @@ impl ParsedPublicKey {
     /// that can be used for efficient signature verification operations.
     ///
     /// # Errors
-    /// `KeyRejected` if the public key bytes are malformed or incompatible
-    /// with the specified algorithm.
+    /// `KeyRejected` if the public key bytes are malformed, have the wrong key type or curve,
+    /// or have an RSA modulus outside the selected algorithm's accepted range. Other RSA-PSS
+    /// key restrictions are checked when verifying a signature.
     ///
     /// # Examples
     ///
@@ -607,7 +608,8 @@ impl ParsedPublicKey {
     pub(crate) fn from_rsa_evp_pkey(
         params: &'static RsaParameters,
         key: LcPtr<EVP_PKEY>,
-    ) -> Result<Self, Unspecified> {
+    ) -> Result<Self, KeyRejected> {
+        params.validate_key_size(&key)?;
         let bytes = key
             .as_const()
             .marshal_rfc5280_public_key()?
@@ -773,8 +775,9 @@ impl<B: AsRef<[u8]>> UnparsedPublicKey<B> {
     /// algorithm and bytes.
     ///
     /// # Errors
-    /// `KeyRejected` if the public key bytes are malformed or incompatible
-    /// with the specified algorithm.
+    /// `KeyRejected` if the public key bytes are malformed, have the wrong key type or curve,
+    /// or have an RSA modulus outside the selected algorithm's accepted range. Other RSA-PSS
+    /// key restrictions are checked when verifying a signature.
     pub fn parse(&self) -> Result<ParsedPublicKey, KeyRejected> {
         parse_public_key(self.bytes.as_ref(), self.algorithm)
     }
@@ -804,7 +807,9 @@ pub(crate) fn parse_public_key(
         let rsa_alg =
             unsafe { &*(algorithm as *const dyn VerificationAlgorithm).cast::<RsaParameters>() };
         parsed_algorithm = rsa_alg;
-        parse_rsa_public_key(bytes)?
+        let key = parse_rsa_public_key(bytes)?;
+        rsa_alg.validate_key_size(&key)?;
+        key
     } else if algorithm.type_id() == TypeId::of::<PqdsaVerificationAlgorithm>() {
         #[allow(clippy::cast_ptr_alignment)]
         let pqdsa_alg = unsafe {
