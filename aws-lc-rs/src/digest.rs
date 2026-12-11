@@ -44,7 +44,6 @@ use crate::aws_lc::{
 use crate::error::Unspecified;
 use crate::ptr::ConstPointer;
 use core::ffi::c_uint;
-use core::mem::MaybeUninit;
 use digest_ctx::DigestContext;
 // Keccak-256 is exposed through `crate::unstable::digest`, not from this module; this
 // re-export only lets the tests below name it like the stable algorithms.
@@ -148,12 +147,12 @@ impl Context {
     #[inline]
     fn try_finish(mut self) -> Result<Digest, Unspecified> {
         let mut output = [0u8; MAX_OUTPUT_LEN];
-        let mut out_len = MaybeUninit::<c_uint>::uninit();
+        let mut out_len: c_uint = 0;
         if 1 != indicator_check!(unsafe {
             EVP_DigestFinal(
                 self.digest_ctx.as_mut_ptr(),
                 output.as_mut_ptr(),
-                out_len.as_mut_ptr(),
+                &mut out_len,
             )
         }) {
             return Err(Unspecified);
