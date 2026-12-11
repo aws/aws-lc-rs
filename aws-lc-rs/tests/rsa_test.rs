@@ -8,6 +8,7 @@ use aws_lc_rs::digest::{
     SHA512_256,
 };
 use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der, PublicKeyX509Der};
+use aws_lc_rs::error::KeyRejected;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{
     EncryptionAlgorithmId, KeyPairComponents as RsaKeyPairComponents, KeySize,
@@ -342,20 +343,34 @@ fn rsa_algorithm_lookup_matrix() {
                 assert_eq!(verifying.min_modulus_len(), key_size_bits(min_key_size));
                 assert_eq!(verifying.max_modulus_len(), 8192);
 
-                // The key size is checked when verifying, not when the key is parsed.
                 let unparsed = UnparsedPublicKey::new(verifying, public_key);
-                let parsed = ParsedPublicKey::new(verifying, public_key).unwrap();
+                let parsed = ParsedPublicKey::new(verifying, public_key);
                 let is_accepted = min_key_size == KeySize::Rsa2048;
+                let expected_error = (!is_accepted).then_some("TooSmall");
+                assert_eq!(
+                    parsed.as_ref().err().map(KeyRejected::description_),
+                    expected_error,
+                    "{verifying:?}"
+                );
+                assert_eq!(
+                    unparsed.parse().err().map(|err| err.description_()),
+                    expected_error,
+                    "{verifying:?}"
+                );
                 for signature in [&signature, &digest_signature] {
                     for result in [
                         unparsed.verify(MESSAGE, signature),
                         unparsed.verify_digest(&message_digest, signature),
-                        parsed.verify_sig(MESSAGE, signature),
-                        parsed.verify_digest_sig(&message_digest, signature),
                         verifying.verify_sig(public_key, MESSAGE, signature),
                         verifying.verify_digest_sig(public_key, &message_digest, signature),
                     ] {
                         assert_eq!(result.is_ok(), is_accepted, "{verifying:?}");
+                    }
+                    if let Ok(ref parsed) = parsed {
+                        parsed.verify_sig(MESSAGE, signature).unwrap();
+                        parsed
+                            .verify_digest_sig(&message_digest, signature)
+                            .unwrap();
                     }
                 }
             }
@@ -379,6 +394,53 @@ fn rsa_algorithm_lookup_matrix() {
                 }
             }
         }
+    }
+}
+
+/// A parsed RSA key must satisfy the selected algorithm's modulus-size policy.
+#[test]
+fn rsa_parsed_public_key_checks_modulus_range() {
+    let min_3072 =
+        RsaParameters::get(RsaSignaturePadding::PKCS1, &SHA256, KeySize::Rsa3072).unwrap();
+    let min_2048 = &signature::RSA_PKCS1_2048_8192_SHA256;
+    for public_key in [
+        &include_bytes!("data/rsa_test_public_key_2048.der")[..],
+        &include_bytes!("data/rsa_test_public_key_2048.x509")[..],
+    ] {
+        let err = ParsedPublicKey::new(min_3072, public_key)
+            .expect_err("a 2048-bit key is below the selected minimum");
+        assert_eq!(err.description_(), "TooSmall");
+        ParsedPublicKey::new(min_2048, public_key).expect("2048-bit key is accepted");
+    }
+
+    ParsedPublicKey::new(
+        &signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY,
+        include_bytes!("data/rsa_test_public_key_1024.x509"),
+    )
+    .expect("the legacy algorithm accepts a valid 1024-bit key");
+    ParsedPublicKey::new(
+        min_2048,
+        include_bytes!("data/rsa_test_public_key_8192.x509"),
+    )
+    .expect("8192-bit key is accepted at the upper bound");
+
+    // Construct valid public keys with moduli just outside the 2048..=8192 range.
+    for (bits, modulus, expected_error) in [
+        (2047, [&[0x7f][..], &[0xff; 255]].concat(), "TooSmall"),
+        (8193, [&[0x01][..], &[0xff; 1024]].concat(), "TooLarge"),
+    ] {
+        let components = RsaPublicKeyComponents {
+            n: modulus.as_slice(),
+            e: &[0x01, 0x00, 0x01][..],
+        };
+        let err = components
+            .to_parsed_public_key(min_2048)
+            .expect_err("a key outside the selected range is rejected");
+        assert_eq!(err.description_(), expected_error, "{bits}-bit components");
+        let spki: PublicKeyX509Der<'_> = components.as_der().unwrap();
+        let err = ParsedPublicKey::new(min_2048, spki.as_ref())
+            .expect_err("an SPKI key outside the selected range is rejected");
+        assert_eq!(err.description_(), expected_error, "{bits}-bit SPKI");
     }
 }
 
@@ -1222,13 +1284,10 @@ fn test_rsa_public_key_components_rejects_invalid_components() {
     encrypting_key.expect("33-bit e should be accepted by TryInto<PublicEncryptingKey>");
 }
 
-// A 1024-bit RSA key is below the algorithm's accepted range
-// (`RSA_PKCS1_2048_8192_SHA256` accepts 2048..=8192). Note that the
-// bit-range check happens at verification time, not at construction: this
-// mirrors the behavior of `ParsedPublicKey::new`, which also defers the
-// range check to `verify_sig`. This test pins down that contract.
+// A 1024-bit RSA key is rejected during construction when the selected
+// algorithm requires at least 2048 bits, but is valid with a legacy algorithm.
 #[test]
-fn test_rsa_public_key_components_to_parsed_public_key_small_key_fails_at_verify() {
+fn test_rsa_public_key_components_to_parsed_public_key_checks_key_size() {
     // 1024-bit modulus taken from a valid RSA key.
     const N_HEX: &str = concat!(
         "a8b3b284af8eb50b387034a860f146c4919f318763cd6c5598c8ae4811a1e0ab",
@@ -1242,16 +1301,13 @@ fn test_rsa_public_key_components_to_parsed_public_key_small_key_fails_at_verify
         n: n.as_slice(),
         e: e.as_slice(),
     };
-    // Construction succeeds: RSA SPKI parsing does not enforce the
-    // algorithm's bit-size range.
-    let parsed = components
+    let err = components
         .to_parsed_public_key(&signature::RSA_PKCS1_2048_8192_SHA256)
-        .expect("construction should succeed; bit-range check is deferred to verify");
-    // Verification fails because 1024 is outside `RSA_PKCS1_2048_8192_SHA256`'s
-    // 2048..=8192 range. The signature bytes are irrelevant -- the bit-range
-    // check short-circuits before any cryptographic work is attempted.
-    let fake_sig = vec![0u8; n.len()];
-    assert!(parsed.verify_sig(b"anything", &fake_sig).is_err());
+        .expect_err("a 1024-bit key is below the algorithm's minimum");
+    assert_eq!(err.description_(), "TooSmall");
+    components
+        .to_parsed_public_key(&signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY)
+        .expect("the legacy algorithm accepts a valid 1024-bit key");
 }
 
 // `AsDer<PublicKeyX509Der>` on `RsaPublicKeyComponents` must produce X.509
