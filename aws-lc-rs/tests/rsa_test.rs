@@ -8,6 +8,7 @@ use aws_lc_rs::digest::{
     SHA512_256,
 };
 use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der, PublicKeyX509Der};
+use aws_lc_rs::error::KeyRejected;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{
     EncryptionAlgorithmId, KeyPairComponents as RsaKeyPairComponents, KeySize,
@@ -347,7 +348,7 @@ fn rsa_algorithm_lookup_matrix() {
                 let is_accepted = min_key_size == KeySize::Rsa2048;
                 let expected_error = (!is_accepted).then_some("TooSmall");
                 assert_eq!(
-                    parsed.as_ref().err().map(|err| err.description_()),
+                    parsed.as_ref().err().map(KeyRejected::description_),
                     expected_error,
                     "{verifying:?}"
                 );
@@ -423,20 +424,24 @@ fn rsa_parsed_public_key_checks_modulus_range() {
     )
     .expect("8192-bit key is accepted at the upper bound");
 
-    // Construct a valid public key with a modulus just above the upper bound.
-    let oversized_modulus = [&[0x01][..], &[0xff; 1024]].concat();
-    let components = RsaPublicKeyComponents {
-        n: oversized_modulus.as_slice(),
-        e: &[0x01, 0x00, 0x01][..],
-    };
-    let err = components
-        .to_parsed_public_key(min_2048)
-        .expect_err("8193-bit key is above the selected maximum");
-    assert_eq!(err.description_(), "TooLarge");
-    let spki: PublicKeyX509Der<'_> = components.as_der().unwrap();
-    let err = ParsedPublicKey::new(min_2048, spki.as_ref())
-        .expect_err("8193-bit SPKI key is above the selected maximum");
-    assert_eq!(err.description_(), "TooLarge");
+    // Construct valid public keys with moduli just outside the 2048..=8192 range.
+    for (bits, modulus, expected_error) in [
+        (2047, [&[0x7f][..], &[0xff; 255]].concat(), "TooSmall"),
+        (8193, [&[0x01][..], &[0xff; 1024]].concat(), "TooLarge"),
+    ] {
+        let components = RsaPublicKeyComponents {
+            n: modulus.as_slice(),
+            e: &[0x01, 0x00, 0x01][..],
+        };
+        let err = components
+            .to_parsed_public_key(min_2048)
+            .expect_err("a key outside the selected range is rejected");
+        assert_eq!(err.description_(), expected_error, "{bits}-bit components");
+        let spki: PublicKeyX509Der<'_> = components.as_der().unwrap();
+        let err = ParsedPublicKey::new(min_2048, spki.as_ref())
+            .expect_err("an SPKI key outside the selected range is rejected");
+        assert_eq!(err.description_(), expected_error, "{bits}-bit SPKI");
+    }
 }
 
 /// Each minimum key size accepts a key of at least that size.

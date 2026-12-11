@@ -676,15 +676,7 @@ where
         signature: &[u8],
     ) -> Result<(), Unspecified> {
         let rsa = self.build_rsa()?;
-        super::signature::verify_rsa_signature(
-            params.digest_algorithm(),
-            params.padding(),
-            params.pss_salt_length(),
-            &rsa,
-            message,
-            signature,
-            &params.bit_size_range(),
-        )
+        super::signature::verify_rsa_signature(params, &rsa, message, signature)
     }
 
     /// Parses these components into a [`crate::signature::ParsedPublicKey`],
@@ -694,9 +686,6 @@ where
     /// `params` specifies the RSA verification algorithm, such as
     /// [`crate::signature::RSA_PKCS1_2048_8192_SHA256`] or
     /// [`crate::signature::RSA_PSS_2048_8192_SHA256`].
-    ///
-    /// The algorithm's accepted key-size range is enforced during construction;
-    /// signature verification is performed separately.
     ///
     /// # Errors
     /// `KeyRejected` if `self` does not form a valid RSA public key or its modulus
