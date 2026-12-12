@@ -35,6 +35,9 @@ pub(crate) mod digest_ctx;
 // `pub(crate)` so `unstable::digest` and `test.rs` can reach Keccak-256; outside the
 // crate, only the items re-exported below are public.
 pub(crate) mod sha;
+// SHAKE128/SHAKE256 are exposed through `crate::unstable::digest`.
+#[cfg(feature = "unstable")]
+pub(crate) mod shake;
 #[cfg(all(not(feature = "fips"), feature = "unstable"))]
 use crate::aws_lc::EVP_keccak256;
 use crate::aws_lc::{

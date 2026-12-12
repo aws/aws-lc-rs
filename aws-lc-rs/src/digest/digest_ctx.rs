@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
 use crate::aws_lc::{
-    EVP_DigestInit_ex, EVP_MD_CTX_cleanup, EVP_MD_CTX_copy, EVP_MD_CTX_init, EVP_MD_CTX,
+    EVP_DigestInit_ex, EVP_MD_CTX_cleanup, EVP_MD_CTX_copy, EVP_MD_CTX_init, EVP_MD, EVP_MD_CTX,
 };
 use crate::digest::{match_digest_type, Algorithm};
 use crate::error::Unspecified;
+use crate::ptr::ConstPointer;
 use core::mem::MaybeUninit;
 use core::ptr::null_mut;
 
@@ -13,7 +14,12 @@ pub(crate) struct DigestContext(EVP_MD_CTX);
 
 impl DigestContext {
     pub fn new(algorithm: &'static Algorithm) -> Result<DigestContext, Unspecified> {
-        let evp_md_type = match_digest_type(&algorithm.id);
+        Self::new_with_md(&match_digest_type(&algorithm.id))
+    }
+
+    /// Initializes a context for the given `EVP_MD`, such as an extendable-output function
+    /// that has no corresponding [`Algorithm`].
+    pub(crate) fn new_with_md(evp_md_type: &ConstPointer<'_, EVP_MD>) -> Result<Self, Unspecified> {
         let mut dc = Self::new_uninit();
         unsafe {
             if 1 != EVP_DigestInit_ex(dc.as_mut_ptr(), evp_md_type.as_const_ptr(), null_mut()) {

@@ -41,3 +41,45 @@ digest_api!(sha512_256, &SHA512_256, FipsServiceStatus::Approved);
 digest_api!(sha3_256, &SHA3_256, FipsServiceStatus::Approved);
 digest_api!(sha3_384, &SHA3_384, FipsServiceStatus::Approved);
 digest_api!(sha3_512, &SHA3_512, FipsServiceStatus::Approved);
+
+#[cfg(feature = "unstable")]
+mod shake {
+    use crate::fips::{assert_fips_status_indicator, FipsServiceStatus};
+    use crate::unstable::digest::{shake128, shake256, Shake128, Shake256};
+
+    use super::TEST_MESSAGE;
+
+    macro_rules! shake_api {
+        ($name:ident, $ctx:ident, $one_shot:ident) => {
+            #[test]
+            fn $name() {
+                let mut out = [0u8; 64];
+
+                // The one-shot function finalizes with `EVP_DigestFinalXOF`, which sets the
+                // service indicator.
+                assert_fips_status_indicator!(
+                    $one_shot(TEST_MESSAGE.as_bytes(), &mut out),
+                    FipsServiceStatus::Approved
+                );
+
+                let mut ctx = assert_fips_status_indicator!($ctx::new(), FipsServiceStatus::Unset);
+                assert_fips_status_indicator!(
+                    ctx.update(TEST_MESSAGE.as_bytes()),
+                    FipsServiceStatus::Unset
+                );
+                let reader_ctx = ctx.clone();
+                assert_fips_status_indicator!(ctx.finish(&mut out), FipsServiceStatus::Approved);
+
+                // AWS-LC does not set the service indicator for incremental squeezing.
+                let mut reader = reader_ctx.finalize_xof();
+                assert_fips_status_indicator!(
+                    reader.squeeze(&mut out),
+                    FipsServiceStatus::NonApproved
+                );
+            }
+        };
+    }
+
+    shake_api!(shake128_api, Shake128, shake128);
+    shake_api!(shake256_api, Shake256, shake256);
+}
