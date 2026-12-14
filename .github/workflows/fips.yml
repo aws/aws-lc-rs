@@ -24,26 +24,26 @@ permissions:
 jobs:
   fips-test:
     if: github.repository_owner == 'aws'
-    name: aws-lc-rs fips-tests
+    name: &fips-test-name aws-lc-rs fips-tests
     runs-on: ${{ matrix.os }}
-    env:
+    env: &fips-test-env
       CC: clang
       CXX: clang++
     strategy:
       fail-fast: false
       matrix:
         rust: [ stable ]
-        os: [ ubuntu-latest, macos-15-intel, macos-latest ]
-        args:
-          - --release --all-targets --features fips,unstable
+        os: [ ubuntu-latest ]
+        args: &fips-test-args
+          - &fips-test-release --release --all-targets --features fips,unstable
           - --release --all-targets --features fips,unstable,legacy-des
           - --release --all-targets --features fips,legacy-des
-          - --profile release-lto --all-targets --features fips,unstable
+          - &fips-test-release-lto --profile release-lto --all-targets --features fips,unstable
           - --no-default-features --features fips,unstable
           - --no-default-features --features fips,ring-io,unstable
           - --no-default-features --features fips,ring-sig-verify,unstable
           - --no-default-features --features fips,alloc,unstable
-    steps:
+    steps: &fips-test-steps
       - uses: actions/checkout@v7
         with:
           submodules: 'recursive'
@@ -69,6 +69,42 @@ jobs:
       - name: Run cargo test
         working-directory: ./aws-lc-rs
         run: cargo test ${{ matrix.args }}
+
+  # PRs run only the listed rows; every other event, such as a push to main,
+  # runs every macOS combination.
+  fips-test-macos-main:
+    if: github.repository_owner == 'aws' && github.event_name != 'pull_request'
+    name: *fips-test-name
+    runs-on: ${{ matrix.os }}
+    env: *fips-test-env
+    strategy:
+      fail-fast: false
+      matrix:
+        rust: [ stable ]
+        os: [ macos-15-intel, macos-latest ]
+        args: *fips-test-args
+    steps: *fips-test-steps
+
+  fips-test-macos-pr:
+    if: github.repository_owner == 'aws' && github.event_name == 'pull_request'
+    name: *fips-test-name
+    runs-on: ${{ matrix.os }}
+    env: *fips-test-env
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rust: stable
+            os: macos-15-intel
+            args: *fips-test-release
+          - rust: stable
+            os: macos-latest
+            args: *fips-test-release
+          - rust: stable
+            os: macos-latest
+            args: *fips-test-release-lto
+    steps: *fips-test-steps
+
   windows-fips-test:
     if: github.repository_owner == 'aws'
     name: aws-lc-rs windows-fips-tests
@@ -147,3 +183,11 @@ jobs:
           go-version: '>=1.18'
       - name: Run assert script
         run: ./scripts/tests/assert_cpu_jitter_entropy.rs
+
+  pr-matrix-gate:
+    name: fips PR matrix
+    if: always() && github.repository_owner == 'aws' && github.event_name == 'pull_request'
+    needs: [fips-test, fips-test-macos-pr]
+    uses: ./.github/workflows/require-matrix-success.yml
+    with:
+      results: ${{ toJSON(needs.*.result) }}

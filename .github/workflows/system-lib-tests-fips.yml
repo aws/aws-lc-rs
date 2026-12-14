@@ -63,9 +63,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Cover both Apple architectures.
-        os: [ ubuntu-latest, macos-15-intel, macos-latest ]
+        # PRs keep macos-latest (arm64); pushes also cover Intel.
+        os: &unix_hosts [ ubuntu-latest, macos-15-intel, macos-latest ]
         aws_lc_ref: ${{ fromJSON(needs.setup.outputs.refs) }}
+        event: &workflow_event [ '${{ github.event_name }}' ]
+        exclude: &skip_pr_intel
+          - &pr_intel_row { os: macos-15-intel, event: pull_request }
     steps:
       - name: Checkout AWS-LC (${{ matrix.aws_lc_ref }})
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -262,8 +265,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest, macos-15-intel, macos-latest ]
+        os: *unix_hosts
         aws_lc_ref: ${{ fromJSON(needs.setup.outputs.refs) }}
+        event: *workflow_event
+        exclude: *skip_pr_intel
         config:
           # On the 4.x ref these tests exercise the Rust fallback for
           # `EVP_PKEY_get_private_seed`, which is compiled only when the
@@ -634,8 +639,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest, macos-15-intel, macos-latest ]
+        os: *unix_hosts
         aws_lc_ref: ${{ fromJSON(needs.setup.outputs.refs) }}
+        event: *workflow_event
+        # Keep the LTS fixture on arm64 for PR rejection and autodetect tests.
+        exclude: &pr_fixture_excludes
+          - *pr_intel_row
+          - { os: macos-latest, aws_lc_ref: main, event: pull_request }
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -747,8 +757,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest, macos-15-intel, macos-latest ]
+        os: *unix_hosts
         aws_lc_ref: ${{ fromJSON(needs.setup.outputs.refs) }}
+        event: *workflow_event
+        exclude: *pr_fixture_excludes
         config:
           - name: "OPENSSL_DIR"
             mechanism: openssl_dir
@@ -810,3 +822,11 @@ jobs:
             echo '::error::FIPS verification did not run on the auto-detected FIPS path.'
             exit 1
           fi
+
+  pr-matrix-gate:
+    name: system-lib-tests-fips PR matrix
+    if: always() && github.repository_owner == 'aws' && github.event_name == 'pull_request'
+    needs: [build-fips-unix, test-fips-unix, reject-nonfips-unix, test-autodetect-fips-unix]
+    uses: ./.github/workflows/require-matrix-success.yml
+    with:
+      results: ${{ toJSON(needs.*.result) }}
