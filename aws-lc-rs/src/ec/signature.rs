@@ -20,7 +20,6 @@ use crate::signature::{ParsedPublicKey, ParsedVerificationAlgorithm, Verificatio
 use crate::{digest, sealed};
 use core::fmt;
 use core::fmt::{Debug, Formatter};
-use core::mem::MaybeUninit;
 use core::ops::Deref;
 use core::ptr::null_mut;
 #[cfg(feature = "ring-sig-verify")]
@@ -488,20 +487,12 @@ fn convert_fixed_signature(
     signature: &[u8],
 ) -> Result<(LcPtr<u8>, usize), Unspecified> {
     let mut out_bytes = null_mut::<u8>();
-    let mut out_bytes_len = MaybeUninit::<usize>::uninit();
+    let mut out_bytes_len: usize = 0;
     let sig = unsafe { ecdsa_sig_from_fixed(alg, signature)? };
-    if 1 != unsafe {
-        ECDSA_SIG_to_bytes(
-            &mut out_bytes,
-            out_bytes_len.as_mut_ptr(),
-            sig.as_const_ptr(),
-        )
-    } {
+    if 1 != unsafe { ECDSA_SIG_to_bytes(&mut out_bytes, &mut out_bytes_len, sig.as_const_ptr()) } {
         return Err(Unspecified);
     }
-    Ok((LcPtr::new(out_bytes)?, unsafe {
-        out_bytes_len.assume_init()
-    }))
+    Ok((LcPtr::new(out_bytes)?, out_bytes_len))
 }
 
 fn verify_asn1_signature(

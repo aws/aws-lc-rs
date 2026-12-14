@@ -15,7 +15,6 @@ use crate::fips::indicator_check;
 use crate::hkdf;
 use crate::iv::FixedLength;
 use core::fmt::Debug;
-use core::mem::MaybeUninit;
 use core::ops::RangeFrom;
 use core::ptr::null;
 
@@ -370,12 +369,12 @@ impl UnboundKey {
 
         let plaintext_len = in_out.len() - self.algorithm().tag_len();
 
-        let mut out_len = MaybeUninit::<usize>::uninit();
+        let mut out_len: usize = 0;
         if 1 != indicator_check!(unsafe {
             EVP_AEAD_CTX_open(
                 self.ctx.as_ref().as_const_ptr(),
                 in_out.as_mut_ptr(),
-                out_len.as_mut_ptr(),
+                &mut out_len,
                 plaintext_len,
                 nonce.as_ptr(),
                 nonce.len(),
@@ -467,7 +466,7 @@ impl UnboundKey {
             return Err(Unspecified);
         }
 
-        let mut out_len = MaybeUninit::<usize>::uninit();
+        let mut out_len: usize = 0;
 
         {
             let nonce = nonce.as_ref();
@@ -478,7 +477,7 @@ impl UnboundKey {
                 EVP_AEAD_CTX_seal(
                     self.ctx.as_ref().as_const_ptr(),
                     mut_in_out.as_mut_ptr(),
-                    out_len.as_mut_ptr(),
+                    &mut out_len,
                     out_capacity,
                     nonce.as_ptr(),
                     nonce.len(),
@@ -506,7 +505,7 @@ impl UnboundKey {
     {
         let mut tag_buffer = [0u8; MAX_TAG_NONCE_BUFFER_LEN];
 
-        let mut out_tag_len = MaybeUninit::<usize>::uninit();
+        let mut out_tag_len: usize = 0;
         let plaintext_len;
 
         {
@@ -520,7 +519,7 @@ impl UnboundKey {
                     self.ctx.as_ref().as_const_ptr(),
                     mut_in_out.as_mut_ptr(),
                     tag_buffer.as_mut_ptr(),
-                    out_tag_len.as_mut_ptr(),
+                    &mut out_tag_len,
                     tag_buffer.len(),
                     null(),
                     0,
@@ -561,7 +560,7 @@ impl UnboundKey {
         in_out: &mut [u8],
     ) -> Result<(Nonce, Tag), Unspecified> {
         let mut tag = [0u8; MAX_TAG_LEN];
-        let mut out_tag_len = MaybeUninit::<usize>::uninit();
+        let mut out_tag_len: usize = 0;
         {
             let nonce = nonce.as_ref();
 
@@ -572,7 +571,7 @@ impl UnboundKey {
                     self.ctx.as_ref().as_const_ptr(),
                     in_out.as_mut_ptr(),
                     tag.as_mut_ptr(),
-                    out_tag_len.as_mut_ptr(),
+                    &mut out_tag_len,
                     tag.len(),
                     nonce.as_ptr(),
                     nonce.len(),
@@ -587,7 +586,7 @@ impl UnboundKey {
                 return Err(Unspecified);
             }
         }
-        Ok((nonce, Tag(tag, unsafe { out_tag_len.assume_init() })))
+        Ok((nonce, Tag(tag, out_tag_len)))
     }
 
     #[inline]
@@ -602,14 +601,14 @@ impl UnboundKey {
             self.algorithm().tag_len() + self.algorithm().nonce_len() <= tag_buffer.len()
         );
 
-        let mut out_tag_len = MaybeUninit::<usize>::uninit();
+        let mut out_tag_len: usize = 0;
 
         if 1 != indicator_check!(unsafe {
             EVP_AEAD_CTX_seal_scatter(
                 self.ctx.as_ref().as_const_ptr(),
                 in_out.as_mut_ptr(),
                 tag_buffer.as_mut_ptr(),
-                out_tag_len.as_mut_ptr(),
+                &mut out_tag_len,
                 tag_buffer.len(),
                 null(),
                 0,

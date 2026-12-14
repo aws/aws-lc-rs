@@ -514,13 +514,12 @@ unsafe fn hmac_final(
         return Err(Unspecified);
     }
 
-    let mut out_len = MaybeUninit::<c_uint>::uninit();
+    let mut out_len: c_uint = 0;
 
-    if 1 != indicator_check!(unsafe { HMAC_Final(ctx, output.as_mut_ptr(), out_len.as_mut_ptr()) })
-    {
+    if 1 != indicator_check!(unsafe { HMAC_Final(ctx, output.as_mut_ptr(), &mut out_len) }) {
         return Err(Unspecified);
     }
-    let actual_len = unsafe { out_len.assume_init() } as usize;
+    let actual_len = out_len as usize;
 
     debug_assert!(
         actual_len == tag_len,
