@@ -66,6 +66,22 @@ fn test_target_runner_preserves_quoted_path_and_arg() {
 }
 
 #[test]
+fn test_parse_shell_words_preserves_empty_args_and_windows_backslashes() {
+    assert_eq!(
+        parse_shell_words("qemu-system '' \"\" plain").unwrap(),
+        ["qemu-system", "", "", "plain"]
+    );
+    assert_eq!(
+        parse_shell_words(r#""C:\Program Files\qemu\qemu.exe" -L sysroot"#).unwrap(),
+        [r"C:\Program Files\qemu\qemu.exe", "-L", "sysroot"]
+    );
+    assert_eq!(
+        parse_shell_words(r#"prog "a\"b" 'c d'"#).unwrap(),
+        ["prog", "a\"b", "c d"]
+    );
+}
+
+#[test]
 fn test_target_runner_absent_is_none() {
     let _lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let _target = EnvGuard::new("TARGET", "aws-lc-fips-sys-no-runner-triple");

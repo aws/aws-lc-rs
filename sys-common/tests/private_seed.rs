@@ -228,6 +228,37 @@ fn expanded_key_preserves_queued_error() {
     }
 }
 
+#[test]
+fn success_leaves_no_armed_error_mark() {
+    let key = Pkey::mldsa44(&SEED);
+    let mut len = 0;
+    unsafe {
+        ERR_clear_error();
+        ERR_put_error(
+            ERR_LIB_USER as _,
+            0,
+            1,
+            concat!(file!(), "\0").as_ptr().cast(),
+            line!(),
+        );
+        assert_eq!(EVP_PKEY_get_private_seed(key.0, null_mut(), &mut len), 1);
+        assert_eq!(len, SEED.len());
+        // Queue a second error, then pop to mark with no mark set by us:
+        // both errors must be drained (pop returns 0 = no mark found).
+        // If the implementation left its internal mark armed on the
+        // first error, this pop would stop there and leave it behind.
+        ERR_put_error(
+            ERR_LIB_USER as _,
+            0,
+            2,
+            concat!(file!(), "\0").as_ptr().cast(),
+            line!(),
+        );
+        assert_eq!(aws_lc_sys::ERR_pop_to_mark(), 0);
+        assert_eq!(ERR_get_error(), 0);
+    }
+}
+
 // Every AWS-LC release since 5.0.0 declares `EVP_PKEY_get_private_seed`, so the fallback being
 // compiled against one means the builder failed to detect it.
 #[cfg(not(aws_lc_has_native_private_seed))]

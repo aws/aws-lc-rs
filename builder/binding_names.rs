@@ -30,73 +30,186 @@ pub(crate) fn fix_va_list_args(bindings: &str, target: &str) -> String {
     if !is_aarch64_linux {
         return bindings.to_string();
     }
+    // Any parameter name, not just `args`: `ap: va_list` in a future
+    // function must be fixed too. Only parameter positions match
+    // `: va_list` (type aliases use `= va_list`, already-pointer
+    // parameters are `: *mut va_list` and cannot match).
     bindings
-        .replace("args: va_list", "args: *mut va_list")
-        .replace("args : va_list", "args : *mut va_list")
+        .replace(": va_list", ": *mut va_list")
+        .replace(" : va_list", " : *mut va_list")
 }
 
 /// Finds manual `impl Default for T` blocks in generated bindings whose
 /// all-zero representation is not valid for some field. Bindgen's manual
 /// `Default` impls zero the struct with `write_bytes(0)` + `assume_init`,
 /// which is unsound for fields whose zero bit pattern is invalid
-/// (`bool`, bare function pointers). Pointer, integer, `Option<fn>`, and
-/// array-of-valid types are zero-valid. Derived `Default` impls are not
-/// checked (the derive only compiles when every field is itself
-/// `Default`). Returns `Struct.field: Type` descriptions; empty is good.
+/// (`bool`, bare function pointers) — including when reached indirectly
+/// through type aliases, arrays, unions, or nested structs (a nested
+/// struct's *derived* `Default` would default a `bool` field to `false`,
+/// but a parent's manual zeroing makes it `0`, which is invalid).
+/// Pointers, integers, `Option<fn>`, and arrays/structs of zero-valid
+/// types are valid. Derived `Default` impls are not checked (the derive
+/// only compiles when every field is itself `Default`).
+/// Returns `Struct.field: Type` descriptions; empty is good.
 pub(crate) fn default_impls_with_invalid_zero_fields(bindings: &str) -> Vec<String> {
-    // Struct name -> field types, from `pub struct NAME { pub f: T, .. }`.
-    let mut structs: std::collections::HashMap<String, Vec<(String, String)>> =
-        std::collections::HashMap::new();
+    use std::collections::{HashMap, HashSet};
+
+    // Struct/union name -> field types; alias name -> target type text.
+    let mut structs: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    let mut aliases: HashMap<String, String> = HashMap::new();
+
+    fn parse_field(
+        structs: &mut HashMap<String, Vec<(String, String)>>,
+        entry_name: &str,
+        field_text: &str,
+    ) {
+        let Some(field) = field_text.trim().strip_prefix("pub ") else {
+            return;
+        };
+        if let Some((field_name, ty)) = field.split_once(':') {
+            let ty = ty.trim().trim_end_matches([',', ';']).trim();
+            structs
+                .get_mut(entry_name)
+                .expect("struct entry inserted above")
+                .push((field_name.trim().to_string(), ty.to_string()));
+        }
+    }
+
     let mut current: Option<String> = None;
     for line in bindings.lines() {
         let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("pub struct ") {
+        // Type aliases: `pub type NAME = TARGET;`
+        if let Some(rest) = trimmed.strip_prefix("pub type ") {
+            if let Some((name, target)) = rest.split_once('=') {
+                aliases.insert(
+                    name.trim().to_string(),
+                    target.trim().trim_end_matches(';').trim().to_string(),
+                );
+            }
+            continue;
+        }
+        let struct_rest = trimmed
+            .strip_prefix("pub struct ")
+            .or_else(|| trimmed.strip_prefix("pub union "));
+        if let Some(rest) = struct_rest {
             let name = rest
-                .split([' ', '{'])
+                .split([' ', '{', '<'])
                 .next()
                 .unwrap_or("")
                 .trim_end_matches('{')
-                .trim();
-            if !name.is_empty() {
-                current = Some(name.to_string());
-                structs.entry(name.to_string()).or_default();
+                .trim()
+                .to_string();
+            if name.is_empty() {
+                continue;
             }
+            structs.entry(name.clone()).or_default();
+            // One-line (unformatted TokenStream fallback) bodies:
+            // `pub struct NAME { pub f: T; pub g: U; }` on a single line.
+            if let Some(open) = trimmed.find('{') {
+                if let Some(close) = trimmed.rfind('}') {
+                    if close > open {
+                        for field in trimmed[open + 1..close].split(';') {
+                            parse_field(&mut structs, &name, field);
+                        }
+                        continue;
+                    }
+                }
+            }
+            current = Some(name);
             continue;
         }
         match &current {
             Some(name) => {
                 if trimmed == "}" {
                     current = None;
-                } else if let Some(field) = trimmed.strip_prefix("pub ") {
-                    if let Some((field_name, ty)) = field.split_once(':') {
-                        let ty = ty.trim().trim_end_matches(',');
-                        structs
-                            .get_mut(name)
-                            .expect("struct entry inserted above")
-                            .push((field_name.trim().to_string(), ty.to_string()));
-                    }
+                } else {
+                    parse_field(&mut structs, &name.clone(), trimmed);
                 }
             }
             None => {}
         }
     }
 
+    fn type_is_invalid_zero(
+        ty: &str,
+        structs: &HashMap<String, Vec<(String, String)>>,
+        aliases: &HashMap<String, String>,
+        visited: &mut HashSet<String>,
+    ) -> bool {
+        let ty = ty.trim();
+        // Pointers and `Option<…>` are zero-valid regardless of pointee.
+        if ty.starts_with("*mut") || ty.starts_with("*const") {
+            return false;
+        }
+        if ty.starts_with("Option<") || ty.starts_with("::std::option::Option<") {
+            return false;
+        }
+        if ty == "bool" {
+            return true;
+        }
+        if (ty.starts_with("fn(")
+            || ty.starts_with("unsafe fn")
+            || ty.starts_with("unsafe extern")
+            || ty.starts_with("extern"))
+            && !ty.contains("Option<")
+        {
+            return true;
+        }
+        // Arrays/slices: validity follows the element type.
+        if let Some(inner) = ty.strip_prefix('[') {
+            let element = inner
+                .split(';')
+                .next()
+                .unwrap_or(inner)
+                .trim_end_matches(']');
+            return type_is_invalid_zero(element.trim(), structs, aliases, visited);
+        }
+        // Aliases resolve (cycle-guarded) to their target type.
+        if let Some(target) = aliases.get(ty) {
+            if !visited.insert(format!("alias:{ty}")) {
+                return false;
+            }
+            let invalid = type_is_invalid_zero(target, structs, aliases, visited);
+            visited.remove(&format!("alias:{ty}"));
+            return invalid;
+        }
+        // Nested structs/unions: any invalid field poisons the parent.
+        if let Some(fields) = structs.get(ty) {
+            if !visited.insert(format!("struct:{ty}")) {
+                return false;
+            }
+            let invalid = fields
+                .iter()
+                .any(|(_, field_ty)| type_is_invalid_zero(field_ty, structs, aliases, visited));
+            visited.remove(&format!("struct:{ty}"));
+            return invalid;
+        }
+        false
+    }
+
     let mut invalid = Vec::new();
     for line in bindings.lines() {
-        let Some(name) = line.trim().strip_prefix("impl Default for ") else {
+        // Search within the line (not just at its start) so unformatted
+        // TokenStream output with `impl Default for T` mid-line after a
+        // one-line struct is still seen. Covers `impl Default for T`,
+        // `impl ::std::default::Default for T`, and generic
+        // `impl<T> Default for T<U>` forms.
+        let Some(after_for) = line.split("Default for ").nth(1) else {
             continue;
         };
-        let name = name.trim().trim_end_matches('{').trim();
-        let Some(fields) = structs.get(name) else {
+        let after_for = after_for.trim_start();
+        let name = after_for
+            .split([' ', '{', '<'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let Some(fields) = structs.get(&name) else {
             continue;
         };
         for (field, ty) in fields {
-            let is_bare_fn = (ty.starts_with("fn(")
-                || ty.starts_with("unsafe fn")
-                || ty.starts_with("unsafe extern")
-                || ty.starts_with("extern"))
-                && !ty.starts_with("Option<");
-            if ty == "bool" || is_bare_fn {
+            let mut visited = HashSet::new();
+            if type_is_invalid_zero(ty, &structs, &aliases, &mut visited) {
                 invalid.push(format!("{name}.{field}: {ty}"));
             }
         }
@@ -186,6 +299,76 @@ pub struct derived_st {
 }
 "#;
         assert!(default_impls_with_invalid_zero_fields(derived).is_empty());
+    }
+
+    #[test]
+    fn test_default_checker_covers_aliases_arrays_unions_and_nesting() {
+        // Alias to bool, array of bool, nested struct with derived
+        // Default containing bool, and a union with a bare fn pointer
+        // are all invalid under a manual zeroing Default on the parent.
+        let indirect = r#"
+pub type my_bool = bool;
+pub struct inner_st {
+    pub enabled: bool,
+}
+#[derive(Debug, Default)]
+pub struct outer_st {
+    pub inner: inner_st,
+    pub flags: [bool; 4],
+    pub mode: my_bool,
+}
+impl Default for outer_st {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+pub union cb_st {
+    pub read: unsafe extern "C" fn(),
+    pub raw: u32,
+}
+impl Default for cb_st {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+"#;
+        let invalid = default_impls_with_invalid_zero_fields(indirect);
+        assert!(
+            invalid.contains(&"outer_st.inner: inner_st".to_string()),
+            "{invalid:?}"
+        );
+        assert!(
+            invalid.contains(&"outer_st.flags: [bool; 4]".to_string()),
+            "{invalid:?}"
+        );
+        assert!(
+            invalid.contains(&"outer_st.mode: my_bool".to_string()),
+            "{invalid:?}"
+        );
+        assert!(
+            invalid.iter().any(|s| s.starts_with("cb_st.read:")),
+            "{invalid:?}"
+        );
+
+        // Unformatted (TokenStream fallback) one-line struct body.
+        let unformatted = "pub struct flat_st { pub enabled : bool ; pub count : u32 ; } \
+                           impl Default for flat_st { fn default() -> Self { loop {} } }";
+        assert_eq!(
+            default_impls_with_invalid_zero_fields(unformatted),
+            ["flat_st.enabled: bool"]
+        );
+
+        // Zero-valid nesting through pointers/options stays valid.
+        let valid = r#"
+pub struct inner_ok {
+    pub count: u32,
+}
+pub struct outer_ok {
+    pub inner: inner_ok,
+    pub callback: ::std::option::Option<unsafe extern "C" fn()>,
+    pub table: [*mut core::ffi::c_void; 2],
+}
+impl Default for outer_ok {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+"#;
+        assert!(default_impls_with_invalid_zero_fields(valid).is_empty());
     }
 
     #[test]

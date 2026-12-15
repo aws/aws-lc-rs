@@ -150,6 +150,19 @@ fn bindings_prefix_from_include_dir(include_dir: &Path) -> Option<PathBuf> {
     Some(parent.to_path_buf())
 }
 
+/// Outcome of [`detect_system_awslc_detailed`].
+pub(crate) struct DetectOutcome {
+    pub system: Option<SystemLib>,
+    /// Whether an explicitly env-pointed (`OPENSSL_DIR` /
+    /// `OPENSSL_INCLUDE_DIR` / `OPENSSL_LIB_DIR`) candidate referenced an
+    /// existing path but was rejected. Lets the caller fail loudly
+    /// instead of silently falling back to the bundled source when the
+    /// user clearly pointed at an install (opt-out:
+    /// `<crate>_ALLOW_SYSTEM_FALLBACK=1`, for environments that share
+    /// `OPENSSL_*` variables with a non-AWS-LC OpenSSL install).
+    pub env_candidate_existed: bool,
+}
+
 /// Detects and validates a system-installed AWS-LC suitable for linking.
 ///
 /// On success returns a fully *probed* `SystemLib` whose validation result is
@@ -158,6 +171,14 @@ fn bindings_prefix_from_include_dir(include_dir: &Path) -> Option<PathBuf> {
 /// `None` when no candidate is a usable AWS-LC, signaling the caller to fall
 /// back to a source build.
 pub(crate) fn detect_system_awslc(manifest_dir: &Path) -> Option<SystemLib> {
+    detect_system_awslc_detailed(manifest_dir).system
+}
+
+pub(crate) fn detect_system_awslc_detailed(manifest_dir: &Path) -> DetectOutcome {
+    let env_pointed = optional_env_target("OPENSSL_DIR").is_some()
+        || optional_env_target("OPENSSL_INCLUDE_DIR").is_some()
+        || optional_env_target("OPENSSL_LIB_DIR").is_some();
+    let mut env_candidate_existed = false;
     // Rejections are always reported as cargo:warnings: detection only
     // runs on explicit opt-in now (USE_SYSTEM=1 or an OPENSSL_* pointer),
     // so a rejection is actionable information the user asked for, not
@@ -178,13 +199,19 @@ pub(crate) fn detect_system_awslc(manifest_dir: &Path) -> Option<SystemLib> {
         // running a discovered candidate's constructors before trust is
         // established is reserved for the explicit SYSTEM_DIR path.
         sys.set_execute_fips_probe(false);
+        if env_pointed && sys.marker_dir().exists() {
+            env_candidate_existed = true;
+        }
         match sys.probe() {
             Ok(()) => {
                 emit_warning(format!(
                     "Auto-detected system-installed AWS-LC at: {}",
                     sys.marker_dir().display()
                 ));
-                return Some(sys);
+                return DetectOutcome {
+                    system: Some(sys),
+                    env_candidate_existed,
+                };
             }
             Err(reason) => {
                 report_rejection(format!(
@@ -194,7 +221,10 @@ pub(crate) fn detect_system_awslc(manifest_dir: &Path) -> Option<SystemLib> {
             }
         }
     }
-    None
+    DetectOutcome {
+        system: None,
+        env_candidate_existed,
+    }
 }
 
 #[cfg(test)]

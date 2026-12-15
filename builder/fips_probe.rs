@@ -40,12 +40,18 @@ fn fips_probe_static_deps() -> &'static [&'static str] {
     }
 }
 
-/// Returns cc-rs's target compiler flags, minus LTO flags.
+/// Returns cc-rs's target compiler flags, minus LTO flags and minus
+/// bare `-c`/`-E` mode flags: inherited `-c` would make the compiler
+/// compile without linking, so the probe would "succeed" while the
+/// FIPS symbols were never actually checked against the library.
 fn inherited_probe_args(compiler: &cc::Tool) -> Vec<std::ffi::OsString> {
     compiler
         .args()
         .iter()
-        .filter(|arg| !arg.to_str().is_some_and(is_lto_flag))
+        .filter(|arg| {
+            !arg.to_str()
+                .is_some_and(|a| is_lto_flag(a) || a == "-c" || a == "-E")
+        })
         .cloned()
         .collect()
 }
@@ -151,6 +157,18 @@ pub(crate) fn compile_fips_probe(
              Stderr: {stderr}",
             lib = crypto_lib.path.display(),
             stderr = result.stderr,
+        ));
+    }
+    // A compiler driver can report success without producing the linked
+    // executable (e.g. a surviving mode flag such as `-c`); never treat
+    // that as a passed link probe.
+    if !exec_path.is_file() {
+        return Err(format!(
+            "FIPS verification failed: compiler reported success for the probe against \
+             {lib} but no executable was produced at {}. Inherited compiler flags may \
+             contain a mode flag such as `-c`/`-E`.",
+            exec_path.display(),
+            lib = crypto_lib.path.display(),
         ));
     }
 
@@ -300,7 +318,7 @@ fn target_runner() -> Option<Vec<String>> {
 }
 
 fn parse_shell_words(value: &str) -> Result<Vec<String>, String> {
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq, Eq)]
     enum Quote {
         Single,
         Double,
@@ -308,12 +326,24 @@ fn parse_shell_words(value: &str) -> Result<Vec<String>, String> {
 
     let mut parts = Vec::new();
     let mut current = String::new();
+    // `started` distinguishes an explicitly empty quoted argument
+    // (`''`/`""`, which must be preserved) from mere inter-token
+    // whitespace.
+    let mut started = false;
     let mut quote = None;
     let mut escape = false;
 
     for ch in value.chars() {
         if escape {
+            // Unquoted backslash escapes any next character. Inside
+            // double quotes, backslash only escapes `"` and `\`;
+            // before anything else it is a literal backslash (so
+            // `"C:\Program Files\qemu.exe"` keeps its separators).
+            if quote == Some(Quote::Double) && ch != '"' && ch != '\\' {
+                current.push('\\');
+            }
             current.push(ch);
+            started = true;
             escape = false;
             continue;
         }
@@ -332,15 +362,25 @@ fn parse_shell_words(value: &str) -> Result<Vec<String>, String> {
                 _ => current.push(ch),
             },
             None => match ch {
-                '\'' => quote = Some(Quote::Single),
-                '"' => quote = Some(Quote::Double),
+                '\'' => {
+                    quote = Some(Quote::Single);
+                    started = true;
+                }
+                '"' => {
+                    quote = Some(Quote::Double);
+                    started = true;
+                }
                 '\\' => escape = true,
                 _ if ch.is_whitespace() => {
-                    if !current.is_empty() {
+                    if started {
                         parts.push(std::mem::take(&mut current));
+                        started = false;
                     }
                 }
-                _ => current.push(ch),
+                _ => {
+                    current.push(ch);
+                    started = true;
+                }
             },
         }
     }
@@ -351,7 +391,7 @@ fn parse_shell_words(value: &str) -> Result<Vec<String>, String> {
     if quote.is_some() {
         return Err("runner contains an unmatched quote".to_string());
     }
-    if !current.is_empty() {
+    if started {
         parts.push(current);
     }
 

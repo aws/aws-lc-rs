@@ -165,15 +165,20 @@ For `OPENSSL_INCLUDE_DIR` + `OPENSSL_LIB_DIR`, automatic binding lookup expects
 A discovered install is **adopted only if it is genuinely AWS-LC** (carries the
 `OPENSSL_IS_AWSLC` marker), satisfies the [version requirement](#version-compatibility),
 and ships usable [bindings](#bindings-resolution). Anything else — a system
-OpenSSL, an AWS-LC older than the minimum, or one without bindings — is ignored
-and the build falls back to source. Auto-detection never fails the build on its
-own; it only ever *adds* the option of linking a suitable system install.
+OpenSSL, an AWS-LC older than the minimum, or one without bindings — is rejected
+with a warning. Auto-detection itself never fails the build, with one exception:
+when `OPENSSL_DIR` / `OPENSSL_INCLUDE_DIR` / `OPENSSL_LIB_DIR` explicitly points
+at an *existing* path but no usable AWS-LC is found there, the build fails
+instead of silently substituting the bundled source. Environments that share
+`OPENSSL_*` variables with a non-AWS-LC OpenSSL (e.g. for `openssl-sys`) can
+restore the fallback with `AWS_LC_SYS_ALLOW_SYSTEM_FALLBACK=1`.
 
 Use `AWS_LC_SYS_USE_SYSTEM` to control this behavior:
 
 * **unset** — build from source, unless `OPENSSL_DIR` / `OPENSSL_INCLUDE_DIR` /
-  `OPENSSL_LIB_DIR` points at an install, in which case detection runs
-  (best-effort) and a usable system AWS-LC is linked.
+  `OPENSSL_LIB_DIR` points at an install, in which case detection runs and a
+  usable system AWS-LC is linked (an existing-but-rejected pointer fails the
+  build unless `AWS_LC_SYS_ALLOW_SYSTEM_FALLBACK=1` is set).
 * **`0`** (or `false`/`no`/`off`) — skip detection entirely; always build from source.
 * **`1`** (or `true`/`yes`/`on`) — detect from all sources (including pkg-config)
   and require a system AWS-LC; if none is found, the build fails instead of
@@ -312,14 +317,20 @@ the probe genuinely cannot run:
   `AWS_LC_SYS_ALLOW_OLD_BINDGEN=1` to keep the previous proceed-anyway behavior.
 * **Boolean environment variables**: a set-but-unparseable boolean (for
   example `AWS_LC_SYS_STATIC=maybe`) now fails the build with the variable
-  name instead of silently meaning "unset". Accepted values are unchanged:
-  digit-leading = true, `y*`/`t*`/`on*` = true, `n*`/`f*`/`off*` = false
-  (case-insensitive); empty means unset.
+  name instead of silently meaning "unset". Accepted values are exact
+  matches (case-insensitive): `1`-`9`/`true`/`t`/`yes`/`y`/`on` = true,
+  `0`/`false`/`f`/`no`/`n`/`off` = false; prefix typos such as `flase` or
+  `2junk` are rejected; empty means unset.
+* **Archive reuse (`cc` builder)**: a previously built `libcrypto` archive
+  is reused only when a stamp binding it to the exact input contents
+  (content fingerprint, not timestamps), the build environment/compiler
+  identity, and the archive's own hash all match. Unreadable inputs or a
+  symlink cycle in the source tree force a rebuild rather than reuse.
 
 Sanitizer builds use the CMake builder: set
-`AWS_LC_SYS_SANITIZER=asan|msan|tsan|ubsan` (a conflicting
-`AWS_LC_SYS_CMAKE_BUILDER=0` now fails instead of silently dropping the
-sanitizer). An explicitly configured `CC`/`CXX` (for example a
+`AWS_LC_SYS_SANITIZER=asan|msan|tsan|ubsan` (the legacy `asan` Cargo feature
+is honored equivalently). A conflicting `AWS_LC_SYS_CMAKE_BUILDER=0` now
+fails instead of silently dropping the sanitizer. An explicitly configured `CC`/`CXX` (for example a
 `CC="sccache clang"` launcher) is preserved rather than overwritten with
 plain `clang`. Note that MSan is incompatible with FIPS builds, and TSan
 forces a Release `libcrypto` build (see `builder/cmake_builder.rs`).

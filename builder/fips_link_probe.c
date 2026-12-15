@@ -12,6 +12,12 @@
 extern int BORINGSSL_integrity_test(void);
 
 int main(void) {
-    (void)BORINGSSL_integrity_test();
+    // Check the integrity test explicitly (exit 43 is treated by the
+    // build script as an unexpected-exit verification failure); do not
+    // rely solely on the library constructor to surface a failed
+    // self-test. Returns 1 on success, 0 on failure.
+    if (BORINGSSL_integrity_test() != 1) {
+        return 43;
+    }
     return FIPS_mode() ? 0 : 42;
 }

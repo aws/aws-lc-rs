@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
 use crate::{
-    CBB_finish, CBB_init_fixed, ERR_peek_last_error, ERR_pop_to_mark, ERR_put_error, ERR_set_mark,
-    EVP_PKEY_get_raw_private_key, EVP_PKEY_id, EVP_marshal_private_key, OPENSSL_cleanse, CBB,
-    ERR_GET_LIB, ERR_GET_REASON, ERR_LIB_CRYPTO, ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER,
-    ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED, EVP_PKEY, EVP_PKEY_PQDSA, EVP_R_BUFFER_TOO_SMALL,
-    EVP_R_DECODE_ERROR, EVP_R_NOT_A_PRIVATE_KEY, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE,
+    CBB_finish, CBB_init_fixed, ERR_peek_last_error_line, ERR_pop_to_mark, ERR_put_error,
+    ERR_set_mark, EVP_PKEY_get_raw_private_key, EVP_PKEY_id, EVP_marshal_private_key,
+    OPENSSL_cleanse, CBB, ERR_GET_LIB, ERR_GET_REASON, ERR_LIB_CRYPTO, ERR_LIB_EVP,
+    ERR_R_PASSED_NULL_PARAMETER, ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED, EVP_PKEY, EVP_PKEY_PQDSA,
+    EVP_R_BUFFER_TOO_SMALL, EVP_R_DECODE_ERROR, EVP_R_NOT_A_PRIVATE_KEY,
+    EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE,
 };
 use core::ffi::c_int;
 use core::mem::MaybeUninit;
@@ -97,23 +98,44 @@ pub unsafe extern "C" fn EVP_PKEY_get_private_seed(
     unsafe { ERR_set_mark() };
     if unsafe { EVP_marshal_private_key(cbb.as_mut_ptr(), key) } != 1 {
         // 4.x reports NOT_A_PRIVATE_KEY for an expanded-only private key.
-        // Translate that diagnostic to the native 5.x
-        // NOT_SUPPORTED result: peek the newest encoder error, pop every
-        // error added since the mark (one or many, preserving the
-        // caller's older queue), then push the translated error. The
-        // previous implementation discarded an `ERR_get_error()` result
-        // here, which pops the *oldest* error -- scrambling the queue
-        // whenever more than one error was present. Other encoder
-        // failures keep their original diagnostic on the queue.
-        let err = unsafe { ERR_peek_last_error() };
-        if ERR_GET_LIB(err) == ERR_LIB_EVP as c_int
-            && ERR_GET_REASON(err) == EVP_R_NOT_A_PRIVATE_KEY as c_int
-        {
-            unsafe { ERR_pop_to_mark() };
+        // Peek the newest encoder error *before* popping: on every
+        // failure path the mark is disarmed with `ERR_pop_to_mark`
+        // (removing every error added since the mark while preserving
+        // the caller's older queue) — leaving the mark armed would
+        // corrupt the caller's later `ERR_pop_to_mark` semantics.
+        // The translated case pushes the native 5.x NOT_SUPPORTED
+        // result; other failures restore the newest encoder diagnostic
+        // (lib/reason/file/line) as the single error on the queue,
+        // matching the encoder's usual single-error report. (The
+        // previous implementation discarded an `ERR_get_error()`
+        // result, which pops the *oldest* error and scrambled the
+        // queue whenever more than one error was present.)
+        let mut file: *const std::ffi::c_char = ptr::null();
+        let mut line: c_int = 0;
+        let err = unsafe { ERR_peek_last_error_line(&mut file, &mut line) };
+        let is_not_private = ERR_GET_LIB(err) == ERR_LIB_EVP as c_int
+            && ERR_GET_REASON(err) == EVP_R_NOT_A_PRIVATE_KEY as c_int;
+        unsafe { ERR_pop_to_mark() };
+        if is_not_private {
             return fail!(ERR_LIB_EVP, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
+        }
+        if err != 0 {
+            unsafe {
+                ERR_put_error(
+                    ERR_GET_LIB(err) as _,
+                    0,
+                    ERR_GET_REASON(err) as _,
+                    file,
+                    line.max(0) as u32,
+                );
+            }
         }
         return 0;
     }
+    // Success: disarm the mark (and drop any stray errors the encoder
+    // pushed despite succeeding) so later caller mark/pop operations
+    // observe the queue exactly as they left it.
+    unsafe { ERR_pop_to_mark() };
     let mut len = 0;
     if unsafe { CBB_finish(cbb.as_mut_ptr(), ptr::null_mut(), &mut len) } != 1 {
         return fail!(ERR_LIB_EVP, EVP_R_BUFFER_TOO_SMALL);

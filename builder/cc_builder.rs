@@ -105,22 +105,104 @@ fn should_define_ndebug(opt_level: &str) -> bool {
 
 /// Newest modification time of any file under `roots` (recursively).
 /// Unreadable entries are skipped rather than failing the check.
+/// Directory-symlink cycles are detected via the canonical ancestor
+/// chain and pruned instead of looping forever.
 fn newest_mtime_under(roots: &[PathBuf]) -> Option<SystemTime> {
-    let mut newest: Option<SystemTime> = None;
-    let mut stack: Vec<PathBuf> = roots.to_vec();
-    while let Some(path) = stack.pop() {
-        let Ok(metadata) = std::fs::metadata(&path) else {
-            continue;
+    fn walk(path: &Path, ancestors: &mut Vec<PathBuf>, newest: &mut Option<SystemTime>) {
+        let Ok(metadata) = std::fs::metadata(path) else {
+            return;
         };
         if metadata.is_dir() {
-            if let Ok(entries) = std::fs::read_dir(&path) {
-                stack.extend(entries.flatten().map(|entry| entry.path()));
+            let Ok(canonical) = path.canonicalize() else {
+                return;
+            };
+            if ancestors.contains(&canonical) {
+                return;
             }
+            ancestors.push(canonical);
+            if let Ok(entries) = std::fs::read_dir(path) {
+                for entry in entries.flatten() {
+                    walk(&entry.path(), ancestors, newest);
+                }
+            }
+            ancestors.pop();
         } else if let Ok(mtime) = metadata.modified() {
-            newest = Some(newest.map_or(mtime, |current: SystemTime| current.max(mtime)));
+            *newest = Some(newest.map_or(mtime, |current: SystemTime| current.max(mtime)));
         }
     }
+    let mut newest = None;
+    let mut ancestors = Vec::new();
+    for root in roots {
+        walk(root, &mut ancestors, &mut newest);
+    }
     newest
+}
+
+/// Content fingerprint of every file under `roots`: a hash over sorted
+/// relative paths and file contents. Unlike mtimes, this detects
+/// changes applied with preserved timestamps (`cp -p`, tar extraction,
+/// `touch -r`). Returns `None` on any unreadable entry or
+/// directory-symlink cycle (callers must treat that as "not fresh"
+/// and recompile, never as fresh).
+fn input_fingerprint_under(roots: &[PathBuf]) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    fn hash_file(
+        hasher: &mut std::collections::hash_map::DefaultHasher,
+        path: &Path,
+    ) -> Option<()> {
+        use std::hash::Hasher as _;
+        let bytes = std::fs::read(path).ok()?;
+        path.to_string_lossy().hash(hasher);
+        bytes.len().hash(hasher);
+        hasher.write(&bytes);
+        Some(())
+    }
+    fn walk(
+        path: &Path,
+        hasher: &mut std::collections::hash_map::DefaultHasher,
+        ancestors: &mut Vec<PathBuf>,
+    ) -> Option<()> {
+        let metadata = std::fs::metadata(path).ok()?;
+        if metadata.is_dir() {
+            let canonical = path.canonicalize().ok()?;
+            if ancestors.contains(&canonical) {
+                return None;
+            }
+            ancestors.push(canonical);
+            let mut entries: Vec<PathBuf> = std::fs::read_dir(path)
+                .ok()?
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?
+                .into_iter()
+                .map(|e| e.path())
+                .collect();
+            entries.sort();
+            for entry in &entries {
+                walk(entry, hasher, ancestors)?;
+            }
+            ancestors.pop();
+            Some(())
+        } else {
+            hash_file(hasher, path)
+        }
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut ancestors = Vec::new();
+    for root in roots {
+        walk(root, &mut hasher, &mut ancestors)?;
+    }
+    Some(hasher.finish())
+}
+
+/// Hashes a single file's contents (for binding the reuse stamp to the
+/// exact archive bytes it recorded). `None` if unreadable.
+fn hash_file_contents(path: &Path) -> Option<u64> {
+    use std::hash::Hasher as _;
+    let bytes = std::fs::read(path).ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.len().hash(&mut hasher);
+    hasher.write(&bytes);
+    Some(hasher.finish())
 }
 
 #[allow(clippy::upper_case_acronyms)]
@@ -655,8 +737,8 @@ impl CcBuilder {
     /// the raw-triple spelling was <https://github.com/aws/aws-lc-rs/issues/1205>.
     fn jitter_entropy_cflags_guards(is_cl_like: bool) -> JitterEntropyCflagsGuards {
         let filter_flags = |value: &str| -> String {
-            let filtered: String = value
-                .split_ascii_whitespace()
+            let filtered: String = crate::split_flag_tokens(value)
+                .into_iter()
                 .filter(|flag| !is_optimization_flag(flag))
                 .collect::<Vec<_>>()
                 .join(" ");
@@ -673,7 +755,22 @@ impl CcBuilder {
             cc_env_flags_names()
                 .into_iter()
                 .filter_map(|name| {
-                    let value = env::var(&name).ok()?;
+                    // A non-UTF8 value must not skip filtering silently
+                    // (unfiltered flags would defeat the mandatory -O0):
+                    // filter its lossy rendering for the duration of the
+                    // jitterentropy compile — EnvGuard now restores the
+                    // original bytes afterwards — and warn.
+                    let value = match env::var(&name) {
+                        Ok(value) => value,
+                        Err(env::VarError::NotPresent) => return None,
+                        Err(env::VarError::NotUnicode(os)) => {
+                            emit_warning(format!(
+                                "{name} is not valid UTF-8; filtering a lossy rendering \
+                                 for the jitterentropy build (original restored afterwards)."
+                            ));
+                            os.to_string_lossy().into_owned()
+                        }
+                    };
                     Some(EnvGuard::new(&name, filter_flags(&value)))
                 })
                 .collect(),
@@ -816,9 +913,11 @@ impl CcBuilder {
     fn input_roots(&self) -> Vec<PathBuf> {
         [
             "aws-lc/crypto",
+            "aws-lc/generated-src",
             "aws-lc/include",
             "aws-lc/third_party",
             "aws-lc/tests/compiler_features_tests",
+            "builder/prebuilt-nasm",
             "generated-include",
             "include",
         ]
@@ -848,60 +947,96 @@ impl CcBuilder {
         is_link_whole_archive().hash(&mut hasher);
         // Every compiler/flag variable `cc` might consult, including
         // target-suffixed spellings, without enumerating them here.
-        let mut relevant: Vec<(String, String)> = env::vars()
+        // `vars_os` (not `vars`): a non-UTF8 variable anywhere in the
+        // environment must not panic the build script. The filter strips
+        // `TARGET_`/`HOST_` kind prefixes so `TARGET_CC`, `HOST_AR`,
+        // etc. are covered, matches the whole `AWS_LC_` family (both
+        // `AWS_LC_SYS_*` and `AWS_LC_FIPS_SYS_*`), and includes `PATH`
+        // (toolchain identity when the compiler is named, not pathed).
+        let mut relevant: Vec<(std::ffi::OsString, std::ffi::OsString)> = env::vars_os()
             .filter(|(key, _)| {
-                let key = key.as_str();
-                key.starts_with("CC")
-                    || key.starts_with("CXX")
-                    || key.starts_with("CFLAGS")
-                    || key.starts_with("CPPFLAGS")
-                    || key.starts_with("AR")
-                    || key.starts_with("AWS_LC_SYS_")
+                let key_lossy = key.to_string_lossy();
+                let stripped = key_lossy
+                    .strip_prefix("TARGET_")
+                    .or_else(|| key_lossy.strip_prefix("HOST_"))
+                    .unwrap_or(&key_lossy);
+                stripped.starts_with("CC")
+                    || stripped.starts_with("CXX")
+                    || stripped.starts_with("CFLAGS")
+                    || stripped.starts_with("CPPFLAGS")
+                    || stripped.starts_with("AR")
+                    || stripped.starts_with("RANLIB")
+                    || key_lossy.starts_with("AWS_LC_")
+                    || key_lossy == "PATH"
             })
             .collect();
         relevant.sort();
         relevant.hash(&mut hasher);
+        // Resolved compiler identity (path + inherited args): switching
+        // toolchains via `PATH` alone must invalidate the stamp.
+        if let Ok(tool) = self.new_build().try_get_compiler() {
+            tool.path().hash(&mut hasher);
+            for arg in tool.args() {
+                arg.hash(&mut hasher);
+            }
+        }
         // Builder-logic version: bump whenever a change to this file ALTERS
         // the compiled archive (flags, defines, file lists, ...). Comment
         // or refactoring-only changes must not invalidate the stamp, or
         // every builder edit would force a full libcrypto rebuild. (An
         // explicit version is used instead of the build-script binary's
-        // mtime for exactly that reason.)
-        const BUILD_STAMP_LOGIC_VERSION: u64 = 1;
+        // mtime for exactly that reason.) v2: env coverage widened above
+        // (archives stamped under v1 may have ignored relevant inputs).
+        const BUILD_STAMP_LOGIC_VERSION: u64 = 2;
         BUILD_STAMP_LOGIC_VERSION.hash(&mut hasher);
         hasher.finish()
     }
 
+    /// Path of the built archive for `lib_name`'s library.
+    fn archive_path(&self) -> PathBuf {
+        let archive_name = crate::OutputLib::Crypto.libname(&self.build_prefix);
+        self.out_dir
+            .join(self.output_lib_type.library_filename(&archive_name))
+    }
+
+    /// Stamp file contents: three lines binding a reusable archive to
+    /// exactly the inputs that produced it —
+    /// 1. `build_stamp` (profile/env/compiler identity/logic version),
+    /// 2. content fingerprint of every input file (detects changes
+    ///    applied with preserved mtimes, unlike an mtime comparison),
+    /// 3. content hash of the archive itself (detects a replaced or
+    ///    tampered archive paired with an old stamp).
+    fn stamp_contents(&self, lib_name: &str) -> Option<String> {
+        let source_fp = input_fingerprint_under(&self.input_roots())?;
+        let archive_fp = hash_file_contents(&self.archive_path())?;
+        Some(format!(
+            "{}\n{source_fp}\n{archive_fp}\n",
+            self.build_stamp(lib_name)
+        ))
+    }
+
     /// Whether the archive from a previous build-script run can be reused:
-    /// it exists, was written by a build with identical stamp inputs, and
-    /// no input file is newer than it. `cc` itself recompiles every file
-    /// it is handed on each script run, so without this check any rerun
-    /// (e.g. after touching an unrelated file under `aws-lc/`) costs a
-    /// full libcrypto recompile.
+    /// it exists, and its recorded stamp matches the current build stamp,
+    /// the current input-content fingerprint, and the archive's current
+    /// content hash. Any unreadable input or stamp mismatch means
+    /// "not fresh" (recompile) — never the reverse. `cc` itself recompiles
+    /// every file it is handed on each script run, so without this check
+    /// any rerun costs a full libcrypto recompile.
     fn archive_is_fresh(&self, lib_name: &str) -> bool {
         if self.output_lib_type != OutputLibType::Static {
             return false;
         }
-        let archive_name = crate::OutputLib::Crypto.libname(&self.build_prefix);
-        let archive_path = self
-            .out_dir
-            .join(self.output_lib_type.library_filename(&archive_name));
-        let Ok(archive_metadata) = std::fs::metadata(&archive_path) else {
+        let archive_path = self.archive_path();
+        if !archive_path.is_file() {
             return false;
-        };
+        }
         let Ok(stored_stamp) = std::fs::read_to_string(self.stamp_path()) else {
             return false;
         };
-        if stored_stamp.trim() != self.build_stamp(lib_name).to_string() {
-            return false;
-        }
-        let Ok(archive_mtime) = archive_metadata.modified() else {
+        let Some(expected) = self.stamp_contents(lib_name) else {
             return false;
         };
-        match newest_mtime_under(&self.input_roots()) {
-            Some(newest) => newest <= archive_mtime,
-            None => true,
-        }
+        stored_stamp == expected
     }
 
     fn build_library(&self, sources: &[&'static str]) {
@@ -956,8 +1091,25 @@ impl CcBuilder {
         }
 
         // Record the stamp only after a successful compile, so a failed
-        // or interrupted build never marks a stale archive as fresh.
-        let _ = std::fs::write(self.stamp_path(), self.build_stamp(&lib_name).to_string());
+        // or interrupted build never marks a stale archive as fresh. A
+        // stamp that cannot be computed or written is loud (the next
+        // build simply recompiles), never silent.
+        match self.stamp_contents(&lib_name) {
+            Some(contents) => {
+                if let Err(e) = std::fs::write(self.stamp_path(), contents) {
+                    emit_warning(format!(
+                        "Failed to write archive stamp {}: {e}; the next build will recompile.",
+                        self.stamp_path().display()
+                    ));
+                }
+            }
+            None => {
+                emit_warning(
+                    "Could not fingerprint build inputs/archive for the archive stamp; \
+                     the next build will recompile.",
+                );
+            }
+        }
     }
 
     // This performs basic checks of compiler capabilities and sets an appropriate flag on success.
@@ -2076,6 +2228,30 @@ mod tests {
             newest_mtime_under(&[PathBuf::from("/nonexistent-aws-lc-sys-test")]),
             None
         );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_input_fingerprint_detects_content_and_survives_symlink_cycle() {
+        let base = std::env::temp_dir().join(format!(
+            "aws-lc-sys-fingerprint-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("sub")).unwrap();
+        std::fs::write(base.join("sub/a.c"), b"one").unwrap();
+        let first = input_fingerprint_under(&[base.clone()]).expect("fingerprint");
+        // Same size, preserved mtime trick: content change alone must
+        // change the fingerprint (mtime-only checks miss this).
+        std::fs::write(base.join("sub/a.c"), b"two").unwrap();
+        let second = input_fingerprint_under(&[base.clone()]).expect("fingerprint");
+        assert_ne!(first, second);
+        // Symlink cycle: fingerprint fails closed (None), newest_mtime
+        // walk terminates instead of looping forever.
+        std::os::unix::fs::symlink(&base, base.join("sub/loop")).unwrap();
+        assert_eq!(input_fingerprint_under(&[base.clone()]), None);
+        let _ = newest_mtime_under(&[base.clone()]);
         std::fs::remove_dir_all(&base).unwrap();
     }
 

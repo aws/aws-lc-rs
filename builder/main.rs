@@ -109,7 +109,7 @@ struct EnvLockToken {
     owner: std::thread::ThreadId,
 }
 
-fn acquire_env_lock() -> EnvLockToken {
+pub(crate) fn acquire_env_lock() -> EnvLockToken {
     let owner = std::thread::current().id();
     let mut state = ENV_LOCK_STATE
         .lock()
@@ -141,7 +141,10 @@ impl Drop for EnvLockToken {
 
 pub(crate) struct EnvGuard {
     key: String,
-    original_value: Option<String>,
+    // `OsString`, not `String`: a non-UTF8 original value (legal on Unix,
+    // e.g. a Latin-1 `CFLAGS`) must be restored byte-for-byte on drop,
+    // not recorded as "was unset" and deleted.
+    original_value: Option<std::ffi::OsString>,
     // Held until after `Drop` restores the original value: fields drop
     // after `Drop::drop` runs, so restoration happens under the lock.
     #[allow(dead_code)]
@@ -151,7 +154,7 @@ pub(crate) struct EnvGuard {
 impl EnvGuard {
     fn new<T: AsRef<OsStr>>(key: &str, new_value: T) -> Self {
         let _lock = acquire_env_lock();
-        let original_value = env::var(key).ok();
+        let original_value = env::var_os(key);
         env::set_var(key, new_value);
         Self {
             key: key.to_string(),
@@ -162,7 +165,7 @@ impl EnvGuard {
 
     fn remove(key: &str) -> Self {
         let _lock = acquire_env_lock();
-        let original_value = env::var(key).ok();
+        let original_value = env::var_os(key);
         env::remove_var(key);
         Self {
             key: key.to_string(),
@@ -279,11 +282,25 @@ pub(crate) fn optional_env_target<N: AsRef<str>>(name: N) -> Option<String> {
 fn optional_env<N: AsRef<str>>(name: N) -> Option<String> {
     let name = name.as_ref();
     println!("cargo:rerun-if-env-changed={name}");
-    if let Ok(value) = env::var(name) {
-        emit_warning(format!("Environment Variable found '{name}': '{value}'"));
-        return Some(value);
+    match env::var(name) {
+        Ok(value) => {
+            emit_warning(format!("Environment Variable found '{name}': '{value}'"));
+            Some(value)
+        }
+        Err(env::VarError::NotUnicode(value)) => {
+            // Non-UTF8 values cannot be represented in the `String`-typed
+            // configuration this build script consumes. Never silently
+            // treat one as unset without a trace: warn (with a lossy
+            // rendering) so a misconfigured `AWS_LC_SYS_SYSTEM_DIR` etc.
+            // is diagnosable, then fall back to unset.
+            emit_warning(format!(
+                "Environment variable '{name}' is set but not valid UTF-8 ({:?}); ignoring it.",
+                value.to_string_lossy()
+            ));
+            None
+        }
+        Err(env::VarError::NotPresent) => None,
     }
-    None
 }
 
 fn set_env_for_target<K, V>(env_var: K, value: V)
@@ -341,38 +358,36 @@ fn parse_to_bool(env_var_value: &str) -> Option<bool> {
 
 /// Like [`parse_to_bool`], but names the variable in the failure message.
 ///
-/// All values previously accepted keep their meaning (any digit-leading
-/// value is true, `n*`/`f*` are false, `y*`/`t*`/`on*` are true); empty or
-/// whitespace-only values mean "unset". A set-but-unparseable value now
-/// fails the build instead of silently becoming unset/false downstream
-/// (`unwrap_or(false)` at the call sites), which previously turned typos
-/// such as `AWS_LC_SYS_USE_SYSTEM=flase` into surprising behavior.
+/// Exact-match parsing: only `0`/`false`/`f`/`no`/`n`/`off` (false) and
+/// `1`-`9`/`true`/`t`/`yes`/`y`/`on` (true), case-insensitive, are
+/// accepted — all values with established meaning keep it, but prefix
+/// typos such as `flase`, `treu`, `2junk`, or `yesplease` now fail the
+/// build instead of silently meaning false/true downstream
+/// (`unwrap_or(false)` at the call sites). Empty or whitespace-only
+/// values mean "unset".
 fn parse_to_bool_named(name: &str, env_var_value: &str) -> Option<bool> {
     let env_var_value = env_var_value.trim().to_lowercase();
     if env_var_value.is_empty() {
         return None;
     }
-    if env_var_value.starts_with('0')
-        || env_var_value.starts_with('n')
-        || env_var_value.starts_with("off")
-        || env_var_value.starts_with('f')
-    {
-        emit_warning(format!("Value: {env_var_value} is false."));
-        return Some(false);
+    let parsed = match env_var_value.as_str() {
+        "0" | "false" | "f" | "no" | "n" | "off" => Some(false),
+        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "true" | "t" | "yes" | "y" | "on" => {
+            Some(true)
+        }
+        _ => None,
+    };
+    match parsed {
+        Some(value) => {
+            emit_warning(format!("Value: {env_var_value} is {value}."));
+            Some(value)
+        }
+        None => panic!(
+            "Invalid boolean value for {name}: {env_var_value:?}. \
+             Expected one of 0/1, true/false, yes/no, on/off, y/n, t/f \
+             (case-insensitive), or leave the variable unset."
+        ),
     }
-    if env_var_value.starts_with(|c: char| c.is_ascii_digit())
-        || env_var_value.starts_with('y')
-        || env_var_value.starts_with("on")
-        || env_var_value.starts_with('t')
-    {
-        emit_warning(format!("Value: {env_var_value} is true."));
-        return Some(true);
-    }
-    panic!(
-        "Invalid boolean value for {name}: {env_var_value:?}. \
-         Expected one of 0/1, true/false, yes/no, on/off, y/n, t/f \
-         (case-insensitive), or leave the variable unset."
-    );
 }
 
 impl Default for OutputLibType {
@@ -499,7 +514,67 @@ pub(crate) struct CommandResult {
 /// or cause toolchain-specific failures (e.g., Clang on Windows requires
 /// `-fuse-ld=lld` for LTO linking).
 pub(crate) fn is_lto_flag(flag: &str) -> bool {
-    flag.starts_with("-flto") || flag == "-ffat-lto-objects" || flag == "-fno-fat-lto-objects"
+    flag.starts_with("-flto")
+        || flag == "-ffat-lto-objects"
+        || flag == "-fno-fat-lto-objects"
+        // MSVC whole-program optimization spellings.
+        || flag.starts_with("/GL")
+        || flag.starts_with("/LTCG")
+}
+
+/// Splits a `CFLAGS`-style string into flag tokens, respecting single and
+/// double quotes so a quoted argument containing spaces (e.g.
+/// `-DNAME="a b"`) stays one token instead of being mangled by naive
+/// whitespace splitting. Quote characters are retained in the tokens so
+/// re-joining reproduces an equivalent command line. Backslash escapes
+/// the next character inside double quotes only (POSIX shell semantics).
+pub(crate) fn split_flag_tokens(value: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut started = false;
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' | '\r' | '\n' => {
+                if started {
+                    tokens.push(std::mem::take(&mut current));
+                    started = false;
+                }
+            }
+            '\'' => {
+                started = true;
+                current.push(c);
+                for inner in chars.by_ref() {
+                    current.push(inner);
+                    if inner == '\'' {
+                        break;
+                    }
+                }
+            }
+            '"' => {
+                started = true;
+                current.push(c);
+                while let Some(inner) = chars.next() {
+                    current.push(inner);
+                    if inner == '\\' {
+                        if let Some(next) = chars.next() {
+                            current.push(next);
+                        }
+                    } else if inner == '"' {
+                        break;
+                    }
+                }
+            }
+            _ => {
+                started = true;
+                current.push(c);
+            }
+        }
+    }
+    if started {
+        tokens.push(current);
+    }
+    tokens
 }
 
 /// Returns `ld_library_path` without the entries that resolve inside `native_sysroot`,
@@ -616,13 +691,13 @@ fn validate_pregenerated_bindings_defaults() {
     let file = manifest_dir()
         .join("src")
         .join(format!("{}.rs", target_platform_prefix("crypto")));
-    let Ok(content) = std::fs::read_to_string(&file) else {
-        emit_warning(format!(
-            "Could not read pregenerated bindings {} to validate manual Default impls; skipping.",
+    let content = std::fs::read_to_string(&file).unwrap_or_else(|e| {
+        panic!(
+            "Could not read pregenerated bindings {} to validate manual Default impls: {e}. \
+             Refusing to skip the validation.",
             file.display()
-        ));
-        return;
-    };
+        )
+    });
     let invalid = default_impls_with_invalid_zero_fields(&content);
     assert!(
         invalid.is_empty(),
@@ -672,7 +747,15 @@ pub(crate) fn emit_rustc_cfg(cfg: &str) {
 }
 
 fn emit_warning<T: AsRef<str>>(message: T) {
-    println!("cargo:warning={}", message.as_ref());
+    // Cargo directives are line-based: a newline in an interpolated env
+    // value or path would be parsed as a fresh directive. Flatten
+    // CR/LF centrally so no caller can inject directives via values.
+    let sanitized: String = message
+        .as_ref()
+        .chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .collect();
+    println!("cargo:warning={sanitized}");
 }
 
 /// Set once the crate is configured to compile `OUT_DIR/bindings.rs` instead of the bindings
@@ -933,6 +1016,30 @@ fn current_dir() -> PathBuf {
     std::env::current_dir().expect("failed to determine current directory")
 }
 
+/// Whether a sanitizer was requested via the legacy `asan` Cargo feature.
+/// Builder selection must honor this exactly like the `SANITIZER` env var:
+/// previously only the env var forced the CMake builder, so
+/// `--features asan` alone silently selected the cc builder and the
+/// requested sanitization never happened.
+fn feature_sanitizer_requested() -> bool {
+    cfg!(feature = "asan")
+}
+
+fn any_sanitizer_requested() -> bool {
+    sanitizer().is_some() || feature_sanitizer_requested()
+}
+
+/// Pure conflict predicate for builder selection: a sanitizer (env or
+/// feature) cannot be honored by the cc builder, so an explicit
+/// `<crate>_CMAKE_BUILDER=0` conflicts with any sanitizer request.
+fn sanitizer_builder_conflict(
+    env_sanitizer: Option<&str>,
+    feature_asan: bool,
+    cmake_builder: Option<bool>,
+) -> bool {
+    (env_sanitizer.is_some() || feature_asan) && cmake_builder == Some(false)
+}
+
 fn get_builder(prefix: &Option<String>, manifest_dir: &Path, out_dir: &Path) -> Box<dyn Builder> {
     let cmake_builder_builder = || {
         Box::new(CmakeBuilder::new(
@@ -974,7 +1081,8 @@ fn get_builder(prefix: &Option<String>, manifest_dir: &Path, out_dir: &Path) -> 
         || optional_env_target("OPENSSL_LIB_DIR").is_some();
     let detection_requested = use_system() == Some(true) || openssl_env_points_somewhere;
     if use_system() != Some(false) && detection_requested {
-        if let Some(system_lib) = system_detect::detect_system_awslc(manifest_dir) {
+        let outcome = system_detect::detect_system_awslc_detailed(manifest_dir);
+        if let Some(system_lib) = outcome.system {
             // Mirror the explicit path's global state so is_bindgen_required()
             // and the other get_system_dir_path() consumers agree we are
             // linking a system library.
@@ -992,6 +1100,25 @@ fn get_builder(prefix: &Option<String>, manifest_dir: &Path, out_dir: &Path) -> 
             use_system = crate_env_var_name("USE_SYSTEM"),
             system_dir = crate_env_var_name("SYSTEM_DIR"),
         );
+        // An explicit OPENSSL_* pointer to an existing (but rejected)
+        // install is a statement of intent: fail loudly instead of
+        // silently substituting a bundled source build the user did not
+        // ask for (which is also non-FIPS even when FIPS was expected).
+        // Environments that share OPENSSL_* with a non-AWS-LC OpenSSL
+        // (e.g. for openssl-sys) can opt back into fallback with
+        // <crate>_ALLOW_SYSTEM_FALLBACK=1.
+        if openssl_env_points_somewhere && outcome.env_candidate_existed {
+            let allow_fallback = env_crate_var_to_bool("ALLOW_SYSTEM_FALLBACK").unwrap_or(false);
+            assert!(
+                allow_fallback,
+                "OPENSSL_DIR/OPENSSL_INCLUDE_DIR/OPENSSL_LIB_DIR points at an existing \
+                 install, but no usable system AWS-LC was found there (see warnings above). \
+                 Refusing to silently fall back to the bundled source build. \
+                 Fix the install path, unset the OPENSSL_* variables, or set {}=1 \
+                 to fall back to the bundled source anyway.",
+                crate_env_var_name("ALLOW_SYSTEM_FALLBACK")
+            );
+        }
     }
 
     if is_no_asm() {
@@ -1017,19 +1144,23 @@ fn get_builder(prefix: &Option<String>, manifest_dir: &Path, out_dir: &Path) -> 
         ))
     };
 
-    // A sanitizer requires the CMake builder (the cc builder has no
-    // sanitizer configuration). Previously an explicit
-    // `<crate>_CMAKE_BUILDER=0` silently overrode this and dropped the
-    // requested sanitizer; fail loudly on the conflict instead.
+    // A sanitizer (env var or legacy `asan` feature) requires the CMake
+    // builder (the cc builder has no sanitizer configuration). Previously
+    // an explicit `<crate>_CMAKE_BUILDER=0` silently overrode this and
+    // dropped the requested sanitizer, and the `asan` feature alone did
+    // not select CMake at all; fail loudly on the conflict instead.
     assert!(
-        !(sanitizer().is_some() && is_cmake_builder() == Some(false)),
-        "{} is set but {}=0 forces the cc builder, which cannot honor a sanitizer. \
-         Unset {} (or set {}=1) to build with {}.",
+        !sanitizer_builder_conflict(
+            sanitizer().as_deref(),
+            feature_sanitizer_requested(),
+            is_cmake_builder(),
+        ),
+        "a sanitizer is requested ({} env var and/or `asan` feature) but {}=0 forces \
+         the cc builder, which cannot honor a sanitizer. Unset {} (or set {}=1).",
         crate_env_var_name("SANITIZER"),
         crate_env_var_name("CMAKE_BUILDER"),
         crate_env_var_name("CMAKE_BUILDER"),
         crate_env_var_name("CMAKE_BUILDER"),
-        crate_env_var_name("SANITIZER"),
     );
     if let Some(val) = is_cmake_builder() {
         let builder: Box<dyn Builder> = if val {
@@ -1039,7 +1170,7 @@ fn get_builder(prefix: &Option<String>, manifest_dir: &Path, out_dir: &Path) -> 
         };
         builder.check_dependencies().unwrap();
         return builder;
-    } else if is_no_asm() || sanitizer().is_some() {
+    } else if is_no_asm() || any_sanitizer_requested() {
         let builder = cmake_builder_builder();
         builder.check_dependencies().unwrap();
         return builder;
@@ -1470,6 +1601,7 @@ fn export_crate_overrides() {
         if name == "CFLAGS" {
             // cc accumulates the flags of every name, so an override replaces
             // the CFLAGS family (not CPPFLAGS) only if the others are cleared.
+            let _lock = acquire_env_lock();
             for key in &names[1..] {
                 #[allow(unused_unsafe)]
                 unsafe {
@@ -2458,6 +2590,44 @@ mod tests {
         let _ = parse_to_bool("invalid");
     }
 
+    #[test]
+    fn test_parse_to_bool_rejects_prefix_typos() {
+        // Prefix matching previously accepted all of these silently.
+        for typo in [
+            "flase",
+            "foo",
+            "treu",
+            "typo",
+            "2junk",
+            "yesplease",
+            "never",
+            "enable",
+        ] {
+            let result = std::panic::catch_unwind(|| parse_to_bool(typo));
+            assert!(result.is_err(), "{typo:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn test_sanitizer_builder_conflict_includes_asan_feature() {
+        assert!(sanitizer_builder_conflict(Some("asan"), false, Some(false)));
+        assert!(sanitizer_builder_conflict(None, true, Some(false)));
+        assert!(sanitizer_builder_conflict(Some("msan"), true, Some(false)));
+        assert!(!sanitizer_builder_conflict(None, true, Some(true)));
+        assert!(!sanitizer_builder_conflict(None, false, Some(false)));
+        assert!(!sanitizer_builder_conflict(Some("tsan"), false, None));
+    }
+
+    #[test]
+    fn test_split_flag_tokens_respects_quotes() {
+        assert_eq!(
+            split_flag_tokens("-O2 -DNAME=\"a b\" -Wall 'x y' plain"),
+            ["-O2", "-DNAME=\"a b\"", "-Wall", "'x y'", "plain"]
+        );
+        assert_eq!(split_flag_tokens(""), Vec::<String>::new());
+        assert_eq!(split_flag_tokens("  -O0  "), ["-O0"]);
+    }
+
     // -------------------------------------------------------------------------
     // required_system_libs tests
     // -------------------------------------------------------------------------
@@ -2560,6 +2730,10 @@ mod tests {
         assert!(is_lto_flag("-flto=4"));
         assert!(is_lto_flag("-ffat-lto-objects"));
         assert!(is_lto_flag("-fno-fat-lto-objects"));
+        assert!(is_lto_flag("/GL"));
+        assert!(is_lto_flag("/GL-"));
+        assert!(is_lto_flag("/LTCG"));
+        assert!(is_lto_flag("/LTCG:incremental"));
 
         assert!(!is_lto_flag("-O3"));
         assert!(!is_lto_flag("-march=native"));

@@ -30,8 +30,8 @@ use crate::is_lto_flag;
 /// linker errors (e.g. `R_X86_64_32` relocations incompatible with PIE).
 /// See also: aws-lc `CMakeLists.txt` which disables assembly when LTO is active.
 fn strip_lto_flags(cflags: &str) -> String {
-    cflags
-        .split_ascii_whitespace()
+    crate::split_flag_tokens(cflags)
+        .into_iter()
         .filter(|flag| !is_lto_flag(flag))
         .collect::<Vec<_>>()
         .join(" ")
@@ -41,10 +41,23 @@ fn strip_lto_flags(cflags: &str) -> String {
 /// Filter each input in place so none can reintroduce LTO.
 fn strip_fips_lto_flags() {
     for name in cc_env_flags_names() {
-        if let Ok(flags) = env::var(&name) {
-            let stripped = strip_lto_flags(&flags);
-            if stripped != flags {
-                set_env(&name, stripped);
+        match env::var(&name) {
+            Ok(flags) => {
+                let stripped = strip_lto_flags(&flags);
+                if stripped != flags {
+                    set_env(&name, stripped);
+                }
+            }
+            Err(env::VarError::NotPresent) => {}
+            Err(env::VarError::NotUnicode(value)) => {
+                // A non-UTF8 flags value cannot be filtered reliably;
+                // letting it through could reintroduce LTO into the FIPS
+                // delocator build. Fail closed with the variable named.
+                panic!(
+                    "{name} is not valid UTF-8 ({:?}); refusing to build FIPS with \
+                     unfilterable compiler flags.",
+                    value.to_string_lossy()
+                );
             }
         }
     }
@@ -214,6 +227,7 @@ impl CmakeBuilder {
     #[allow(clippy::too_many_lines)]
     fn prepare_cmake_build(&self) -> cmake::Config {
         if is_fips_build() {
+            let _lock = crate::acquire_env_lock();
             unsafe {
                 env::set_var("GOFLAGS", "-buildvcs=false");
             }
@@ -804,6 +818,7 @@ impl crate::Builder for CmakeBuilder {
             missing_dependency = true;
         }
         if let Some(cmake_cmd) = find_cmake_command() {
+            let _lock = crate::acquire_env_lock();
             unsafe {
                 env::set_var("CMAKE", cmake_cmd);
             }

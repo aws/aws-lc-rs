@@ -12,7 +12,7 @@
 
 use crate::fips_probe::{compile_fips_probe, verify_fips_install};
 use crate::{
-    copy_writable, crate_env_var_name, emit_warning, execute_command, is_fips_build, is_fips_crate,
+    copy_writable, crate_env_var_name, emit_warning, is_fips_build, is_fips_crate,
     is_static_library, is_unstable, link_fips_runtime_check, out_dir, target_env, target_os,
     use_out_dir_bindings, Builder, OutputLibType,
 };
@@ -378,7 +378,12 @@ impl SystemLib {
         // (bindings generated for a different AWS-LC version/ABI than the
         // `.so`/`.a` being linked) otherwise surfaces only as struct-layout
         // corruption or undefined-symbol failures at application runtime.
-        verify_bindings_match_library(&bindings, &crypto_lib.path, include_dir)?;
+        verify_bindings_match_library(
+            &bindings,
+            &crypto_lib.path,
+            include_dir,
+            self.skip_version_check,
+        )?;
 
         if is_fips_build() {
             if self.execute_fips_probe.get() {
@@ -595,16 +600,24 @@ const MINIMUM_FIPS_VERSION: u32 = 4;
 /// — prevents a comment that merely mentions the macro name from
 /// false-matching.
 fn find_define<'a>(content: &'a str, name: &str) -> Option<&'a str> {
-    content.lines().find_map(|line| {
+    // Last definition wins, mirroring preprocessor redefinition order
+    // for the sequential (non-conditional) cases this parser handles.
+    // A valueless `#define <name>` maps to "" so callers still
+    // distinguish "defined" (`Some`) from "absent" (`None`).
+    content.lines().fold(None, |found, line| {
         let mut tokens = line.split_whitespace();
         if tokens.next() == Some("#define") && tokens.next() == Some(name) {
-            // Map a valueless `#define <name>` to "" so callers still
-            // distinguish "defined" (`Some`) from "absent" (`None`).
             Some(tokens.next().unwrap_or(""))
         } else {
-            None
+            found
         }
     })
+}
+
+/// Whether a `#define` value disables the macro (e.g. a crafted
+/// `#define OPENSSL_IS_AWSLC 0` must not count as the AWS-LC marker).
+fn define_value_is_zero(value: &str) -> bool {
+    matches!(value.trim(), "0" | "(0)" | "false" | "FALSE")
 }
 
 /// Reads `<include_dir>/openssl/base.h`, verifies the `OPENSSL_IS_AWSLC` marker
@@ -614,7 +627,8 @@ fn read_and_validate_base_h(include_dir: &Path) -> Result<(PathBuf, String), Str
     let content = std::fs::read_to_string(&base_h)
         .map_err(|e| format!("Failed to read {}: {}", base_h.display(), e))?;
 
-    let has_awslc_marker = find_define(&content, "OPENSSL_IS_AWSLC").is_some();
+    let has_awslc_marker =
+        find_define(&content, "OPENSSL_IS_AWSLC").is_some_and(|value| !define_value_is_zero(value));
     if !has_awslc_marker {
         return Err(format!(
             "Headers at {} are not valid AWS-LC headers.\n\
@@ -973,29 +987,102 @@ fn bindings_version_string(content: &str) -> Option<String> {
     }
 }
 
-fn symbol_table_contains(output: &str, symbol: &str) -> bool {
-    let bare = symbol.strip_prefix('_').unwrap_or(symbol);
-    output.split_whitespace().any(|token| {
-        let token = token.split('@').next().unwrap_or(token);
-        let token_bare = token.strip_prefix('_').unwrap_or(token);
-        token == symbol || token == bare || token_bare == bare
-    })
+/// Normalizes a symbol name for comparison: strips any `@version`
+/// suffix and a single leading underscore (Mach-O symbol prefixing).
+fn normalize_symbol(name: &str) -> &str {
+    name.split('@')
+        .next()
+        .unwrap_or(name)
+        .strip_prefix('_')
+        .unwrap_or(name.split('@').next().unwrap_or(name))
+}
+
+/// Parses *defined* symbols from `nm` output. Undefined symbols (`U`)
+/// are not exports and must not satisfy the consistency check. Handles
+/// both `addr TYPE name` (3-field) and `TYPE name` (2-field, e.g.
+/// dynamic listings without addresses) line shapes.
+fn defined_symbols_nm(output: &str) -> Vec<String> {
+    let mut defined = Vec::new();
+    for line in output.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let (ty, name) = match fields.as_slice() {
+            [_, ty, name, ..] if ty.len() == 1 => (*ty, *name),
+            [ty, name, ..] if ty.len() == 1 => (*ty, *name),
+            _ => continue,
+        };
+        // nm type letters: uppercase = global/defined, lowercase =
+        // local symbols (also defined), `U`/`u` = undefined.
+        if ty != "U" && ty != "u" && ty.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+            defined.push(normalize_symbol(name).to_string());
+        }
+    }
+    defined
+}
+
+/// Parses *defined* symbols from `objdump -T` output (lines whose
+/// section/flag fields include `DF`/`DO`, symbol is the last field).
+fn defined_symbols_objdump(output: &str) -> Vec<String> {
+    let mut defined = Vec::new();
+    for line in output.lines() {
+        if line.contains(" DF ") || line.contains(" DO ") {
+            if let Some(last) = line.split_whitespace().last() {
+                defined.push(normalize_symbol(last).to_string());
+            }
+        }
+    }
+    defined
+}
+
+/// Runs the first available symbol-dump tool against `lib_path` and
+/// returns its *defined* symbols, uncapped (never via the truncating
+/// `execute_command` helper: a 32 KiB prefix would hide symbols).
+/// `None` means no tool could run successfully at all.
+#[cfg(unix)]
+fn library_defined_symbols(lib_path: &Path) -> Option<Vec<String>> {
+    let attempts: &[(&str, &[&str])] = &[
+        ("nm", &["-D", "--defined-only"]),
+        ("nm", &[]),
+        ("llvm-nm", &["-D", "--defined-only"]),
+        ("llvm-nm", &[]),
+        ("objdump", &["-T"]),
+    ];
+    for (tool, flags) in attempts {
+        let Ok(output) = std::process::Command::new(tool)
+            .args(*flags)
+            .arg(lib_path)
+            .output()
+        else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        return Some(if tool.contains("objdump") {
+            defined_symbols_objdump(&text)
+        } else {
+            defined_symbols_nm(&text)
+        });
+    }
+    None
 }
 
 /// Cross-checks a resolved bindings file against the library it will be
-/// linked with: required symbols declared in the bindings must be exported
-/// by the library (checked with `nm`/`objdump` when available), and a
-/// version string embedded in the bindings must match the headers.
+/// linked with: required symbols declared in the bindings must be
+/// *defined* exports of the library, and a version string embedded in
+/// the bindings must match the headers.
 ///
-/// Inconclusive environments (no symbol tool, unreadable symbol table,
-/// bindings declaring none of the required symbols) warn and pass rather
-/// than failing: this is a consistency spot-check on top of the existing
-/// version-floor validation, not a replacement for it, and the
-/// `SYSTEM_SKIP_VERSION_CHECK` escape hatch remains available.
+/// Fails closed: when the bindings declare required symbols (real
+/// bindings always do) but no symbol tool can dump the library, or the
+/// dump yields no defined symbols, verification errors rather than
+/// passing unverified. Bindings declaring none of the required symbols
+/// warn and pass (placeholder bindings in tests). The version check is
+/// skipped only under the explicit `SYSTEM_SKIP_VERSION_CHECK` opt-out.
 fn verify_bindings_match_library(
     bindings_path: &Path,
     lib_path: &Path,
     include_dir: &Path,
+    skip_version_check: bool,
 ) -> Result<(), String> {
     let content = std::fs::read_to_string(bindings_path).map_err(|e| {
         format!(
@@ -1004,9 +1091,12 @@ fn verify_bindings_match_library(
         )
     })?;
 
-    // Version embedded in the bindings, when present, must match headers.
-    if let Some(bindings_version) = bindings_version_string(&content) {
-        if let Ok(header_version) = validate_and_extract_version(include_dir) {
+    // Version embedded in the bindings, when present, must match the
+    // headers. Extraction failure fails closed (unless the version
+    // check was explicitly skipped by the user).
+    if !skip_version_check {
+        if let Some(bindings_version) = bindings_version_string(&content) {
+            let header_version = validate_and_extract_version(include_dir)?;
             if bindings_version != header_version {
                 return Err(format!(
                     "Bindings file {} declares AWS-LC version {bindings_version} but the \
@@ -1040,40 +1130,47 @@ fn verify_bindings_match_library(
 
     #[cfg(unix)]
     {
-        let attempts: &[(&str, &[&str])] = &[
-            ("nm", &["-D", "--defined-only"]),
-            ("nm", &[]),
-            ("llvm-nm", &[]),
-            ("objdump", &["-T"]),
-        ];
-        for (tool, flags) in attempts {
-            let mut args: Vec<&std::ffi::OsStr> = flags.iter().map(std::ffi::OsStr::new).collect();
-            args.push(lib_path.as_os_str());
-            let result = execute_command(tool.as_ref(), &args);
-            if !result.executed || !result.status {
-                continue;
+        match library_defined_symbols(lib_path) {
+            None => {
+                return Err(format!(
+                    "Could not verify bindings file {} against {}: no symbol-dump tool \
+                     (nm, llvm-nm, or objdump) could run successfully. Install binutils \
+                     (or llvm) so the bindings/library consistency check can run; \
+                     refusing to link unverified bindings.",
+                    bindings_path.display(),
+                    lib_path.display()
+                ));
             }
-            let output = format!("{}\n{}", result.stdout, result.stderr);
-            if output.split_whitespace().count() < 3 {
-                // Empty/unrecognized symbol table (e.g. a placeholder
-                // archive in tests): inconclusive, do not fail.
-                continue;
+            Some(defined) if defined.is_empty() => {
+                return Err(format!(
+                    "Bindings file {} declares required symbols ({}) but {} exports no \
+                     defined symbols; it is not a usable libcrypto or does not belong \
+                     with these bindings.",
+                    bindings_path.display(),
+                    REQUIRED_BINDING_SYMBOLS.join(", "),
+                    lib_path.display()
+                ));
             }
-            for (rust_name, link_name) in &required {
-                if !symbol_table_contains(&output, link_name) {
-                    return Err(format!(
-                        "Bindings file {} link_name for {rust_name} ({link_name}) is not exported \
-                         by {}; the bindings and library do not belong together.",
-                        bindings_path.display(),
-                        lib_path.display()
-                    ));
+            Some(defined) => {
+                for (rust_name, link_name) in &required {
+                    if !defined.iter().any(|s| s == &normalize_symbol(link_name)) {
+                        return Err(format!(
+                            "Bindings file {} link_name for {rust_name} ({link_name}) is not \
+                             a defined export of {}; the bindings and library do not \
+                             belong together.",
+                            bindings_path.display(),
+                            lib_path.display()
+                        ));
+                    }
                 }
             }
-            return Ok(());
         }
+    }
+    #[cfg(not(unix))]
+    {
         emit_warning(format!(
-            "Could not verify bindings file {} against {} with nm/objdump; \
-             skipping the symbol consistency check.",
+            "Bindings/library symbol consistency check is not available on this \
+             platform; skipping it for {} against {}.",
             bindings_path.display(),
             lib_path.display()
         ));
@@ -1156,18 +1253,22 @@ extern "C" {
     }
 
     #[test]
-    fn symbol_table_lookup_handles_versions_and_leading_underscore() {
-        let output = "0000 T aws_lc_0_48_0_SHA256@@Base\n                 U printf\n";
-        assert!(symbol_table_contains(output, "aws_lc_0_48_0_SHA256"));
-        assert!(!symbol_table_contains(output, "aws_lc_0_48_0_MISSING"));
-        assert!(symbol_table_contains(
-            "_CRYPTO_library_init",
-            "_CRYPTO_library_init"
-        ));
-        assert!(symbol_table_contains(
-            "_CRYPTO_library_init",
-            "CRYPTO_library_init"
-        ));
+    fn defined_symbols_parsing_handles_versions_undefined_and_underscore() {
+        // Defined (`T`) symbols count (version suffix stripped);
+        // undefined (`U`) symbols must not satisfy the check.
+        let output = "0000 T aws_lc_0_48_0_SHA256@@Base\n                 U aws_lc_missing\n                 U printf\n";
+        let defined = defined_symbols_nm(output);
+        assert!(defined.iter().any(|s| s == "aws_lc_0_48_0_SHA256"));
+        assert!(!defined.iter().any(|s| s == "aws_lc_missing"));
+        assert!(!defined.iter().any(|s| s == "printf"));
+        // Mach-O leading underscore is normalized away.
+        let mac = defined_symbols_nm("0000 T _CRYPTO_library_init\n");
+        assert!(mac.iter().any(|s| s == "CRYPTO_library_init"));
+        // objdump -T defined lines.
+        let objdump = "0000000000000000      DF .text 0000000000000000 Base aws_lc_0_48_0_SHA256@@Base\n0000000000000000      DO .rodata 0000000000000000 Base aws_lc_table\n";
+        let defined = defined_symbols_objdump(objdump);
+        assert!(defined.iter().any(|s| s == "aws_lc_0_48_0_SHA256"));
+        assert!(defined.iter().any(|s| s == "aws_lc_table"));
     }
 }
 
