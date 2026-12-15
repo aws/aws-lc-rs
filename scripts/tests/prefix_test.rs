@@ -1,9 +1,17 @@
 #!/usr/bin/env -S cargo +nightly -Zscript
 ---cargo
 [dependencies]
-# TODO: Also test pulling multiple versions from crates.io
 aws-lc-sys = { path = "../../aws-lc-sys", package = "aws-lc-sys" }
 aws-lc-fips-sys = { path = "../../aws-lc-fips-sys" }
+
+# A published aws-lc-fips-sys whose links key differs from the local one, so Cargo allows both in
+# one graph. It predates prefixing of every global, so it exports unprefixed symbols that the local
+# build must not also define. On aarch64, both versions still define the FIPS module boundary
+# markers BORINGSSL_bcm_text_{start,end,hash} as globals, so this case only links on x86_64 until
+# AWS-LC can prefix them (see scripts/tests/assert_fips_sys_prefixed_symbols.sh).
+# TODO: Also test multiple published aws-lc-sys versions.
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+aws-lc-fips-sys-published = { package = "aws-lc-fips-sys", version = "=0.14.4" }
 ---
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0 OR ISC
@@ -113,10 +121,17 @@ macro_rules! generate_test {
 
 generate_test!(aws_lc_fips_sys, test_fips);
 generate_test!(aws_lc_sys, test_sys);
+#[cfg(target_arch = "x86_64")]
+generate_test!(aws_lc_fips_sys_published, test_fips_published);
 
 fn main() {
     println!("Testing fips");
     test_fips::test();
     println!("Testing sys-local");
     test_sys::test();
+    #[cfg(target_arch = "x86_64")]
+    {
+        println!("Testing fips-published");
+        test_fips_published::test();
+    }
 }

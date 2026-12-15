@@ -17,6 +17,15 @@ fn test_fips_mode() {
     }
 }
 
+// AWS-LC omits the integrity test from ASAN builds.
+#[cfg(not(feature = "asan"))]
+#[test]
+fn integrity_test() {
+    unsafe {
+        assert_eq!(aws_lc_sys::BORINGSSL_integrity_test(), 1);
+    }
+}
+
 #[test]
 fn error_checking() {
     unsafe {
