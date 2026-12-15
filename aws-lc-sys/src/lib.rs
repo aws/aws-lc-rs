@@ -48,7 +48,6 @@ platform_binding!(x86_64_unknown_linux_musl, x86_64_unknown_linux_musl_crypto);
     clippy::cast_possible_wrap,
     clippy::default_trait_access,
     clippy::doc_markdown,
-    clippy::missing_safety_doc,
     clippy::must_use_candidate,
     clippy::possible_missing_else,
     clippy::ptr_as_ptr,
@@ -60,7 +59,6 @@ platform_binding!(x86_64_unknown_linux_musl, x86_64_unknown_linux_musl_crypto);
     clippy::used_underscore_binding,
     clippy::useless_transmute,
     dead_code,
-    improper_ctypes,
     non_camel_case_types,
     non_snake_case,
     non_upper_case_globals,
@@ -94,7 +92,32 @@ pub fn ERR_GET_REASON(packed_error: u32) -> i32 {
 #[allow(non_snake_case)]
 #[must_use]
 pub fn ERR_GET_FUNC(_packed_error: u32) -> i32 {
+    // AWS-LC packed errors have no function-code field (see
+    // `ERR_GET_FUNC` in `openssl/err.h`, which likewise discards the
+    // argument), so this is always 0 by design, not a stubbed-out lookup.
     0
+}
+
+// The pregenerated/bindgen bindings declare `ERR_GET_{LIB,REASON,FUNC}_RUST`
+// (from `include/rust_wrapper.h`, prefixed with this crate's symbol prefix)
+// as wrappers over the inline `ERR_GET_*` macros above, but no bundled C
+// source defines them. Define them here in Rust so referencing the declared
+// symbols links instead of failing with an undefined symbol. Keep the
+// `aws_lc_0_48_0_` prefix in sync with `prefix_string()` in the builder
+// for this crate version.
+#[no_mangle]
+pub extern "C" fn aws_lc_0_48_0_ERR_GET_LIB_RUST(packed_error: u32) -> i32 {
+    ERR_GET_LIB(packed_error)
+}
+
+#[no_mangle]
+pub extern "C" fn aws_lc_0_48_0_ERR_GET_REASON_RUST(packed_error: u32) -> i32 {
+    ERR_GET_REASON(packed_error)
+}
+
+#[no_mangle]
+pub extern "C" fn aws_lc_0_48_0_ERR_GET_FUNC_RUST(packed_error: u32) -> i32 {
+    ERR_GET_FUNC(packed_error)
 }
 
 #[cfg(feature = "all-bindings")]

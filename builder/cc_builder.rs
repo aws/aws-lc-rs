@@ -19,16 +19,18 @@ mod win_x86_64;
 
 use crate::nasm_builder::NasmBuilder;
 use crate::{
-    cargo_env, compiler_is_cl_like, emit_warning, env_var_to_bool, execute_command,
-    export_crate_overrides, find_clang_cl, is_cross_compiling, is_link_whole_archive, is_no_asm,
-    is_small, out_dir, requested_c_std, set_env_for_target, should_build_jitter_entropy, target,
-    target_arch, target_env, target_is_msvc, target_os, target_vendor, use_prebuilt_nasm,
-    CStdRequested, EnvGuard, OutputLibType,
+    cargo_env, compiler_is_cl_like, crate_env_var_name, emit_warning, env_crate_var_to_bool,
+    env_var_to_bool, execute_command, export_crate_overrides, find_clang_cl, is_cross_compiling,
+    is_link_whole_archive, is_no_asm, is_small, out_dir, requested_c_std, set_env_for_target,
+    should_build_jitter_entropy, target, target_arch, target_env, target_is_msvc, target_os,
+    target_vendor, use_prebuilt_nasm, CStdRequested, EnvGuard, OutputLibType,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::env;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 #[non_exhaustive]
 #[derive(PartialEq, Eq)]
@@ -94,6 +96,33 @@ fn identify_sources() -> Vec<&'static str> {
     source_files
 }
 
+/// Whether optimized `cc` builds should define `NDEBUG`, mirroring CMake's
+/// Release and RelWithDebInfo profiles. Cargo's dev profile uses
+/// `OPT_LEVEL=0`, which keeps assertions enabled like a CMake Debug build.
+fn should_define_ndebug(opt_level: &str) -> bool {
+    opt_level != "0"
+}
+
+/// Newest modification time of any file under `roots` (recursively).
+/// Unreadable entries are skipped rather than failing the check.
+fn newest_mtime_under(roots: &[PathBuf]) -> Option<SystemTime> {
+    let mut newest: Option<SystemTime> = None;
+    let mut stack: Vec<PathBuf> = roots.to_vec();
+    while let Some(path) = stack.pop() {
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if metadata.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&path) {
+                stack.extend(entries.flatten().map(|entry| entry.path()));
+            }
+        } else if let Ok(mtime) = metadata.modified() {
+            newest = Some(newest.map_or(mtime, |current: SystemTime| current.max(mtime)));
+        }
+    }
+    newest
+}
+
 #[allow(clippy::upper_case_acronyms)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum BuildOption {
@@ -110,10 +139,21 @@ impl BuildOption {
         Self::FLAG(val.to_string())
     }
     fn flag_if_supported<T: ToString + ?Sized>(cc_build: &cc::Build, flag: &T) -> Option<Self> {
-        if let Ok(true) = cc_build.is_flag_supported(flag.to_string()) {
-            Some(Self::FLAG(flag.to_string()))
-        } else {
-            None
+        // `Ok(false)` means the compiler rejected the flag (feature
+        // absent); `Err` means the probe itself could not run. Keep the
+        // fallback for both, but make probe failures visible instead of
+        // indistinguishable from "unsupported".
+        match cc_build.is_flag_supported(flag.to_string()) {
+            Ok(true) => Some(Self::FLAG(flag.to_string())),
+            Ok(false) => None,
+            Err(e) => {
+                emit_warning(format!(
+                    "Compiler flag probe for '{}' could not run ({e}); \
+                     treating the flag as unsupported.",
+                    flag.to_string()
+                ));
+                None
+            }
         }
     }
 
@@ -393,6 +433,14 @@ impl CcBuilder {
             }
         }
 
+        // Match the CMake Release/RelWithDebInfo profile, which defines
+        // NDEBUG: without it, `assert()` and `AWSLC_ASSERT` checks stay
+        // compiled into optimized `cc` builds. `opt-level=0` (Cargo's dev
+        // profile) intentionally keeps assertions, like a CMake Debug build.
+        if should_define_ndebug(&cargo_env("OPT_LEVEL")) {
+            cc_build.define("NDEBUG", "1");
+        }
+
         // Add --noexecstack flag for assembly files to prevent executable stacks
         // This matches the behavior of AWS-LC's CMake build which uses -Wa,--noexecstack
         // See: https://github.com/aws/aws-lc/blob/main/crypto/CMakeLists.txt#L77
@@ -666,9 +714,17 @@ impl CcBuilder {
                 option.apply_nasm(&mut nasm_builder);
             }
             if use_prebuilt_nasm() {
-                emit_warning(
-                    "Prebuilt NASM objects cannot apply size-optimization definitions. \
-                     Install NASM to minimize Windows assembly code.",
+                // Prebuilt objects were assembled without the small-mode
+                // defines; pairing them with small-mode C code is an ABI
+                // mismatch. This was previously a warning and the build
+                // proceeded anyway -- fail closed instead. Installing
+                // NASM (so the objects are assembled from source with the
+                // correct defines) or disabling small mode both work.
+                panic!(
+                    "OPENSSL_SMALL is enabled but the prebuilt NASM objects cannot \
+                     apply size-optimization definitions. Install NASM, or unset \
+                     {} (and avoid opt-level s/z automatic small mode).",
+                    crate_env_var_name("SMALL")
                 );
             }
         }
@@ -682,16 +738,24 @@ impl CcBuilder {
                 std::path::Path::new(source).starts_with("third_party/jitterentropy");
 
             if !source_path.is_file() {
-                emit_warning(format!("Not a file: {:?}", source_path.as_os_str()));
-                continue;
+                // A listed source that does not exist means a partial
+                // checkout or a stale source list. Previously this only
+                // warned and silently produced an incomplete archive;
+                // fail the build instead (link errors for the missing
+                // symbols would otherwise surface only in the opt-in
+                // whole-archive CI mode, if at all).
+                panic!(
+                    "Listed AWS-LC source file does not exist: {}. \
+                     Did you initialize the git submodules \
+                     (`git submodule update --init --recursive`)?",
+                    source_path.display()
+                );
             }
             if is_s2n_bignum {
                 let filename: String = source_path
                     .file_name()
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .to_string();
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
 
                 if let Some(compiler_feature) = s2n_bignum_source_feature_map.get(&filename) {
                     if compiler_features.contains(compiler_feature) {
@@ -717,7 +781,19 @@ impl CcBuilder {
             }
         }
         self.compiler_features.set(compiler_features);
-        let s2n_bignum_object_files = s2n_bignum_builder.compile_intermediates();
+        // The s2n-bignum and NASM sub-builds are independent; overlap them
+        // instead of running one after the other. Jitterentropy stays
+        // sequential after both: its CFLAGS guards mutate the process
+        // environment, which must not race the other sub-builds' compiler
+        // lookups.
+        let (s2n_bignum_object_files, nasm_object_files) = std::thread::scope(|scope| {
+            let s2n_handle = scope.spawn(|| s2n_bignum_builder.compile_intermediates());
+            let nasm_object_files = nasm_builder.compile_intermediates();
+            let s2n_bignum_object_files = s2n_handle
+                .join()
+                .expect("s2n-bignum compilation thread panicked");
+            (s2n_bignum_object_files, nasm_object_files)
+        });
         for object in s2n_bignum_object_files {
             cc_build.object(object);
         }
@@ -729,23 +805,135 @@ impl CcBuilder {
                 cc_build.object(object);
             }
         }
-        let nasm_object_files = nasm_builder.compile_intermediates();
         for object in nasm_object_files {
             cc_build.object(object);
         }
     }
 
+    /// Files and directories whose contents can affect the `cc` build.
+    /// Must stay in sync with the `cargo:rerun-if-changed` list emitted by
+    /// `emit_source_build_metadata` and the include paths in `add_includes`.
+    fn input_roots(&self) -> Vec<PathBuf> {
+        [
+            "aws-lc/crypto",
+            "aws-lc/include",
+            "aws-lc/third_party",
+            "aws-lc/tests/compiler_features_tests",
+            "generated-include",
+            "include",
+        ]
+        .iter()
+        .map(|path| self.manifest_dir.join(path))
+        .collect()
+    }
+
+    fn stamp_path(&self) -> PathBuf {
+        self.out_dir.join(".aws-lc-sys-cc-build-stamp")
+    }
+
+    /// Hash of every input that changes the compiled archive but is not
+    /// captured by input file mtimes: profile, feature-derived defines,
+    /// compiler/flag environment, and the builder-logic version.
+    fn build_stamp(&self, lib_name: &str) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        lib_name.hash(&mut hasher);
+        self.build_prefix.hash(&mut hasher);
+        for var in ["OPT_LEVEL", "DEBUG", "PROFILE", "TARGET", "HOST"] {
+            env::var(var).ok().hash(&mut hasher);
+        }
+        is_small().hash(&mut hasher);
+        is_no_asm().hash(&mut hasher);
+        format!("{:?}", requested_c_std()).hash(&mut hasher);
+        should_build_jitter_entropy().hash(&mut hasher);
+        is_link_whole_archive().hash(&mut hasher);
+        // Every compiler/flag variable `cc` might consult, including
+        // target-suffixed spellings, without enumerating them here.
+        let mut relevant: Vec<(String, String)> = env::vars()
+            .filter(|(key, _)| {
+                let key = key.as_str();
+                key.starts_with("CC")
+                    || key.starts_with("CXX")
+                    || key.starts_with("CFLAGS")
+                    || key.starts_with("CPPFLAGS")
+                    || key.starts_with("AR")
+                    || key.starts_with("AWS_LC_SYS_")
+            })
+            .collect();
+        relevant.sort();
+        relevant.hash(&mut hasher);
+        // Builder-logic version: bump whenever a change to this file ALTERS
+        // the compiled archive (flags, defines, file lists, ...). Comment
+        // or refactoring-only changes must not invalidate the stamp, or
+        // every builder edit would force a full libcrypto rebuild. (An
+        // explicit version is used instead of the build-script binary's
+        // mtime for exactly that reason.)
+        const BUILD_STAMP_LOGIC_VERSION: u64 = 1;
+        BUILD_STAMP_LOGIC_VERSION.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Whether the archive from a previous build-script run can be reused:
+    /// it exists, was written by a build with identical stamp inputs, and
+    /// no input file is newer than it. `cc` itself recompiles every file
+    /// it is handed on each script run, so without this check any rerun
+    /// (e.g. after touching an unrelated file under `aws-lc/`) costs a
+    /// full libcrypto recompile.
+    fn archive_is_fresh(&self, lib_name: &str) -> bool {
+        if self.output_lib_type != OutputLibType::Static {
+            return false;
+        }
+        let archive_name = crate::OutputLib::Crypto.libname(&self.build_prefix);
+        let archive_path = self
+            .out_dir
+            .join(self.output_lib_type.library_filename(&archive_name));
+        let Ok(archive_metadata) = std::fs::metadata(&archive_path) else {
+            return false;
+        };
+        let Ok(stored_stamp) = std::fs::read_to_string(self.stamp_path()) else {
+            return false;
+        };
+        if stored_stamp.trim() != self.build_stamp(lib_name).to_string() {
+            return false;
+        }
+        let Ok(archive_mtime) = archive_metadata.modified() else {
+            return false;
+        };
+        match newest_mtime_under(&self.input_roots()) {
+            Some(newest) => newest <= archive_mtime,
+            None => true,
+        }
+    }
+
     fn build_library(&self, sources: &[&'static str]) {
-        let mut cc_build = self.prepare_builder();
-        self.run_compiler_checks(&mut cc_build);
-
-        self.add_all_files(sources, &mut cc_build);
-
         let lib_name = if let Some(prefix) = &self.build_prefix {
             format!("{}_crypto", prefix.as_str())
         } else {
             "crypto".to_string()
         };
+
+        // Emit `cc`'s env `rerun-if-env-changed` directives even on the
+        // fresh-archive path: they are what makes Cargo rerun this script
+        // when CC/CFLAGS change, after which the stamp check in
+        // `archive_is_fresh` decides whether to rebuild. `prepare_builder`
+        // calls this again on the rebuild path; duplicate directives are
+        // harmless.
+        export_crate_overrides();
+        if self.archive_is_fresh(&lib_name) {
+            emit_warning(format!(
+                "Skipping {lib_name} rebuild: archive is up to date."
+            ));
+            println!("cargo:rustc-link-search=native={}", self.out_dir.display());
+            println!(
+                "cargo:rustc-link-lib={}={lib_name}",
+                self.output_lib_type.rust_link_lib_kind()
+            );
+            return;
+        }
+
+        let mut cc_build = self.prepare_builder();
+        self.run_compiler_checks(&mut cc_build);
+
+        self.add_all_files(sources, &mut cc_build);
 
         // When whole-archive linking is requested, suppress cc-rs's automatic
         // emission of `cargo:rustc-link-{lib,search}=` so we can emit our own
@@ -766,6 +954,10 @@ impl CcBuilder {
                 self.output_lib_type.rust_link_lib_kind()
             );
         }
+
+        // Record the stamp only after a successful compile, so a failed
+        // or interrupted build never marks a stale archive as fresh.
+        let _ = std::fs::write(self.stamp_path(), self.build_stamp(&lib_name).to_string());
     }
 
     // This performs basic checks of compiler capabilities and sets an appropriate flag on success.
@@ -785,15 +977,15 @@ impl CcBuilder {
             .join("compiler_features_tests")
             .join(format!("{basename}.c"));
         if !source_file.exists() {
-            emit_warning("######");
-            emit_warning("###### WARNING: MISSING GIT SUBMODULE ######");
-            emit_warning(format!(
-                "  -- Did you initialize the repo's git submodules? Unable to find source file: {}.",
+            // A missing probe source is a broken checkout, not "feature
+            // absent": previously this warned and then probed anyway,
+            // silently degrading alignment/atomics fallbacks. Fail loudly.
+            panic!(
+                "Compiler-feature probe source is missing: {}. \
+                 Did you initialize the git submodules \
+                 (`git submodule update --init --recursive`)?",
                 source_file.display()
-            ));
-            emit_warning("  -- run 'git submodule update --init --recursive' to initialize.");
-            emit_warning("######");
-            emit_warning("######");
+            );
         }
         let mut cc_build = self.new_build();
         cc_build
@@ -831,20 +1023,19 @@ impl CcBuilder {
     // Mirrors the `check_run` performed by AWS-LC's CMake build:
     // https://github.com/search?q=repo%3Aaws%2Faws-lc%20check_run&type=code
     //
-    // The check is layered so that only a high-confidence positive result can fail the build:
-    //   1. Skipped when cross-compiling (the probe must run on the build host).
-    //   2. Skipped for non-GCC compilers; the bug is GCC-specific, matching CMake's `if(GCC)`.
-    //   3. Skipped for GCC versions outside the affected range (9.0-9.3, 10.0-10.1).
-    //   4. A probe that fails to build or execute only warns, as in CMake, where `check_run`
-    //      compile failures were never fatal. Such failures have historically been
-    //      environmental (LTO in CFLAGS, PIE link flags, AIX ABI selection; see #1132,
-    //      #1168, #1170), not evidence of the bug.
-    //   5. Only a probe that builds, runs, and demonstrates the miscompilation fails the build.
+    // The check is layered:
+    //   1. Skipped for non-GCC compilers; the bug is GCC-specific.
+    //   2. Skipped for GCC versions outside the affected range (9.0-9.3, 10.0-10.1);
+    //      an undeterminable version is conservatively treated as affected.
+    //   3. If the compiler may be affected but the probe cannot run (cross-compile,
+    //      probe build/launch failure), the build fails closed -- a silently
+    //      miscompiling `memcmp` is fatal for MAC/signature comparisons and must
+    //      not ship because of an environmental probe failure. Set
+    //      `<crate>_ALLOW_UNVERIFIED_MEMCMP=1` to accept the risk and proceed.
+    //   4. A probe that builds, runs, and demonstrates the miscompilation always
+    //      fails the build (the override does not apply to a known bug).
     fn memcmp_check(&self) {
-        // (1) The probe binary must run on the build host.
-        if is_cross_compiling() {
-            return;
-        }
+        let allow_unverified = env_crate_var_to_bool("ALLOW_UNVERIFIED_MEMCMP").unwrap_or(false);
 
         // User CFLAGS/CPPFLAGS are intentionally excluded (#1132): they have no bearing on whether
         // the compiler contains the bug and can break the probe's compile+link (e.g.,
@@ -860,21 +1051,51 @@ impl CcBuilder {
             probe_build.get_compiler()
         };
 
-        // (2) The bug is GCC-specific.
+        // (1) The bug is GCC-specific.
         if !memcmp_tool.is_like_gnu() {
             return;
         }
 
-        // (3) Distributions backport fixes, so the version gate only decides whether to run
-        // the probe; the probe decides whether this compiler is actually affected.
-        if let Some(version) = gcc_version(&memcmp_tool) {
-            if !gcc_version_may_have_memcmp_bug(&version) {
+        // (2) Distributions backport fixes, so the version gate only decides whether the
+        // compiler *may* be affected; the probe decides whether it actually is. An
+        // undeterminable version is treated as "may be affected" (fail closed below
+        // if the probe also cannot run).
+        let may_be_affected = match gcc_version(&memcmp_tool) {
+            Some(version) if !gcc_version_may_have_memcmp_bug(&version) => return,
+            Some(version) => {
+                emit_warning(format!(
+                    "GCC {version} may contain a memcmp-related bug \
+                    (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=95189); probing the compiler."
+                ));
+                true
+            }
+            None => {
+                emit_warning(
+                    "Could not determine GCC version for the memcmp bug check; \
+                     probing the compiler (treating it as potentially affected).",
+                );
+                true
+            }
+        };
+        debug_assert!(may_be_affected);
+
+        // (3a) Cross-compiling: the probe binary cannot run on the build host.
+        if is_cross_compiling() {
+            if allow_unverified {
+                emit_warning(
+                    "Cross-compiling with a potentially memcmp-bug-affected GCC and \
+                     ALLOW_UNVERIFIED_MEMCMP=1 set; skipping the GCC memcmp bug check.",
+                );
                 return;
             }
-            emit_warning(format!(
-                "GCC {version} may contain a memcmp-related bug \
-                (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=95189); probing the compiler."
-            ));
+            panic!(
+                "Cross-compiling with a GCC that may contain the memcmp bug \
+                 (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=95189), so the probe \
+                 cannot run on the build host to verify the compiler. \
+                 Use a GCC >= 10.2 / 9.4 (or a non-GCC compiler), provide a target \
+                 runner, or set {}=1 to proceed without verification.",
+                crate_env_var_name("ALLOW_UNVERIFIED_MEMCMP")
+            );
         }
 
         let basename = "memcmp_invalid_stripped_check";
@@ -906,10 +1127,11 @@ impl CcBuilder {
         let memcmp_compile_result =
             execute_command(memcmp_tool.path().as_os_str(), memcmp_args.as_slice());
 
-        // (4) A probe that fails to build only warns, matching CMake's `check_run`.
+        // (3b) A probe that fails to build fails closed (unless overridden):
+        // the compiler may be affected and we could not verify it.
         if !memcmp_compile_result.status {
-            emit_warning(format!(
-                "Unable to build the memcmp probe; skipping the GCC memcmp bug check \
+            let detail = format!(
+                "Unable to build the memcmp probe for a potentially affected GCC \
                 (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=95189).\n\
                 COMPILER: {}\n\
                 ARGS: {:?}\n\
@@ -922,8 +1144,20 @@ impl CcBuilder {
                 memcmp_compile_result.executed,
                 memcmp_compile_result.stderr,
                 memcmp_compile_result.stdout
-            ));
-            return;
+            );
+            if allow_unverified {
+                emit_warning(format!(
+                    "{detail}\nSkipping the GCC memcmp bug check because {}=1 is set.",
+                    crate_env_var_name("ALLOW_UNVERIFIED_MEMCMP")
+                ));
+                return;
+            }
+            panic!(
+                "{detail}\nRefusing to build with a potentially buggy memcmp. \
+                 Fix the probe environment (compiler/linker flags), use GCC >= 10.2 / 9.4, \
+                 or set {}=1 to proceed without verification.",
+                crate_env_var_name("ALLOW_UNVERIFIED_MEMCMP")
+            );
         }
 
         let result = execute_command(exec_path.as_os_str(), &[]);
@@ -943,18 +1177,60 @@ impl CcBuilder {
                 result.stderr,
                 result.stdout
             );
-        } else {
-            // Failure to launch the probe (e.g., a noexec build directory) is
-            // environmental, not evidence of the bug.
+        } else if allow_unverified {
+            // Failure to launch the probe (e.g., a noexec build directory)
+            // only proceeds with the explicit override (see (3) above).
             emit_warning(format!(
                 "Unable to execute the memcmp probe; skipping the GCC memcmp bug check \
-                (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=95189). ERROR: {:?}",
+                (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=95189) because {}=1 is set. \
+                ERROR: {:?}",
+                crate_env_var_name("ALLOW_UNVERIFIED_MEMCMP"),
                 result.spawn_error
             ));
+        } else {
+            panic!(
+                "Unable to execute the memcmp probe for a potentially affected GCC \
+                (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=95189): {:?}. \
+                Refusing to build with a potentially buggy memcmp. \
+                Fix the probe environment (e.g. a noexec build directory), \
+                use GCC >= 10.2 / 9.4, or set {}=1 to proceed without verification.",
+                result.spawn_error,
+                crate_env_var_name("ALLOW_UNVERIFIED_MEMCMP")
+            );
         }
         let _ = fs::remove_file(exec_path);
     }
+    /// Verifies the compiler can compile a trivial translation unit at
+    /// all. Feature probes distinguish "probe failed" from "feature
+    /// absent" only if the environment is known-good: if even this
+    /// fails, every subsequent probe failure is meaningless, so fail
+    /// the build here with the compiler error instead of silently
+    /// applying weaker fallbacks based on garbage probe results.
+    fn verify_compiler_works(&self) {
+        let probe_dir = self.out_dir.join("out-compiler_sanity_check");
+        let source_file = probe_dir.join("compiler_sanity_check.c");
+        if let Err(e) = std::fs::create_dir_all(&probe_dir)
+            .and_then(|()| std::fs::write(&source_file, "int aws_lc_sys_compiler_sanity;\n"))
+        {
+            panic!(
+                "Failed to write compiler sanity probe {}: {e}",
+                source_file.display()
+            );
+        }
+        let mut probe_build = self.new_build();
+        probe_build.file(&source_file).out_dir(&probe_dir);
+        let result = probe_build.try_compile_intermediates();
+        let _ = fs::remove_dir_all(&probe_dir);
+        if let Err(e) = result {
+            panic!(
+                "Compiler sanity check failed; refusing to guess compiler-feature \
+                 probe results with a broken compiler environment: {e}"
+            );
+        }
+    }
+
     fn run_compiler_checks(&self, cc_build: &mut cc::Build) {
+        self.verify_compiler_works();
         if self.compiler_check("stdalign_check", Vec::<&'static str>::new()) {
             cc_build.define("AWS_LC_STDALIGN_AVAILABLE", Some("1"));
         }
@@ -1016,8 +1292,17 @@ fn target_env_names(var: &str) -> Vec<String> {
     names
 }
 
+/// Flags that alter optimization/codegen and must not leak into the
+/// jitterentropy build (which forces `-O0`): optimization levels, LTO
+/// (`-flto*`, `-ffat-lto-objects`, MSVC `/GL`), and sanitizers
+/// (`-fsanitize*`, which would also break its runtime self-tests).
 pub(crate) fn is_optimization_flag(flag: &str) -> bool {
-    flag.starts_with("-O") || flag.starts_with("/O")
+    flag.starts_with("-O")
+        || flag.starts_with("/O")
+        || flag.starts_with("/GL")
+        || crate::is_lto_flag(flag)
+        || flag.starts_with("-fsanitize")
+        || flag.starts_with("/fsanitize")
 }
 
 /// Filtered `CFLAGS`/`CPPFLAGS` overrides for the jitterentropy build, restored on
@@ -1620,6 +1905,23 @@ mod tests {
         };
         let crate_cc = manifest_dir.path().join("cc");
         std::os::unix::fs::symlink(default_cc_path, &crate_cc).unwrap();
+        // `prepare_builder` runs compiler-feature probes against this
+        // synthetic manifest; a missing probe source now fails closed
+        // (it indicates a broken checkout in real builds), so provide
+        // trivial probe sources for every feature check it may run.
+        let probe_dir = manifest_dir
+            .path()
+            .join("aws-lc/tests/compiler_features_tests");
+        std::fs::create_dir_all(&probe_dir).unwrap();
+        for probe in [
+            "c11.c",
+            "stdalign_check.c",
+            "builtin_swap_check.c",
+            "neon_sha3_check.c",
+            "linux_random_h.c",
+        ] {
+            std::fs::write(probe_dir.join(probe), "int aws_lc_sys_test_probe;\n").unwrap();
+        }
         let _host_cc = EnvGuard::new("HOST_CC", "not-the-selected-compiler");
         let _target_cc = EnvGuard::new(&format!("CC_{target_u}"), &crate_cc);
         // A fresh build per case: cc versions differ in which env reads clones cache.
@@ -1733,6 +2035,89 @@ mod tests {
                 "OPENSSL_SMALL".to_string(),
                 "1".to_string()
             )]
+        );
+    }
+
+    #[test]
+    fn test_should_define_ndebug() {
+        // Cargo's dev profile (like a CMake Debug build) keeps assertions.
+        assert!(!should_define_ndebug("0"));
+        // Every optimized profile matches CMake Release/RelWithDebInfo.
+        for opt_level in ["1", "2", "3", "s", "z"] {
+            assert!(
+                should_define_ndebug(opt_level),
+                "opt-level {opt_level} should define NDEBUG"
+            );
+        }
+    }
+
+    #[test]
+    fn test_newest_mtime_under() {
+        use std::path::PathBuf;
+        let base = std::env::temp_dir().join(format!(
+            "aws-lc-sys-newest-mtime-test-{}",
+            std::process::id()
+        ));
+        let nested = base.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        assert_eq!(newest_mtime_under(&[base.clone()]), None);
+
+        std::fs::write(nested.join("a.h"), b"x").unwrap();
+        let first = newest_mtime_under(&[base.clone()]).expect("expected an mtime");
+
+        // A later write in a sibling directory must win the maximum.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(base.join("b.c"), b"y").unwrap();
+        let second = newest_mtime_under(&[base.clone()]).expect("expected an mtime");
+        assert!(second >= first);
+
+        // Missing roots are skipped, not fatal.
+        assert_eq!(
+            newest_mtime_under(&[PathBuf::from("/nonexistent-aws-lc-sys-test")]),
+            None
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn test_build_stamp_changes_with_cflags() {
+        let _lock = ENV_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _target = EnvGuard::new("TARGET", "x86_64-unknown-linux-gnu");
+        let _opt = EnvGuard::new("OPT_LEVEL", "3");
+        // `build_stamp` transitively reads these via `is_small` /
+        // `should_build_jitter_entropy`; Cargo sets them for build
+        // scripts, but the builder-test harness must provide them.
+        let _arch = EnvGuard::new("CARGO_CFG_TARGET_ARCH", "x86_64");
+        let _os = EnvGuard::new("CARGO_CFG_TARGET_OS", "linux");
+        let _vendor = EnvGuard::new("CARGO_CFG_TARGET_VENDOR", "unknown");
+        let _env = EnvGuard::new("CARGO_CFG_TARGET_ENV", "gnu");
+        let _pkg = EnvGuard::new("CARGO_PKG_NAME", "aws-lc-sys");
+        let builder = CcBuilder::new(
+            std::env::temp_dir(),
+            std::env::temp_dir(),
+            Some("aws_lc_test".to_string()),
+            OutputLibType::Static,
+        );
+        let before = builder.build_stamp("aws_lc_test_crypto");
+        {
+            let _cflags = EnvGuard::new("CFLAGS", "-DSOME_FLAG=1");
+            assert_ne!(
+                builder.build_stamp("aws_lc_test_crypto"),
+                before,
+                "a CFLAGS change must invalidate the stamp"
+            );
+        }
+        assert_eq!(
+            builder.build_stamp("aws_lc_test_crypto"),
+            before,
+            "stamp must be stable when no relevant input changes"
+        );
+        assert_ne!(
+            builder.build_stamp("aws_lc_test_other"),
+            before,
+            "a different library name must change the stamp"
         );
     }
 

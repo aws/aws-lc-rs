@@ -171,6 +171,23 @@ pub(crate) fn verify_fips_install(
 
 const FIPS_MODE_OFF_EXIT_CODE: i32 = 42;
 
+/// Explicit opt-out for environments where the runtime probe genuinely
+/// cannot execute (documented, opt-in -- never the silent default):
+/// `<crate>_ALLOW_UNVERIFIED_FIPS_PROBE=1`.
+fn allow_unverified_fips_probe() -> bool {
+    crate::env_crate_var_to_bool("ALLOW_UNVERIFIED_FIPS_PROBE").unwrap_or(false)
+}
+
+fn unverified_fips_error(what: &str) -> String {
+    format!(
+        "{what}. Refusing to report FIPS verification as passed when the runtime \
+         probe did not actually verify FIPS_mode(). Fix the runner/environment, \
+         or set {}=1 to proceed on the build-time link probe and runtime \
+         constructor check alone (not recommended for FIPS builds).",
+        crate::crate_env_var_name("ALLOW_UNVERIFIED_FIPS_PROBE")
+    )
+}
+
 /// Runs the probe when the host can launch a target binary.
 pub(crate) fn run_fips_probe(exec_path: &Path, crypto_lib: &ResolvedLib) -> Result<(), String> {
     let invocation: Option<(std::ffi::OsString, Vec<std::ffi::OsString>)> = if !is_cross_compiling()
@@ -188,21 +205,27 @@ pub(crate) fn run_fips_probe(exec_path: &Path, crypto_lib: &ResolvedLib) -> Resu
 
     let Some((program, run_args)) = invocation else {
         let _ = std::fs::remove_file(exec_path);
-        emit_warning(
-            "Cross-compile detected with no target runner: skipping runtime FIPS_mode() check. \
-             Build-time link probe passed; the runtime constructor in fips_runtime_check.c \
-             will assert FIPS mode at process startup.",
-        );
-        return Ok(());
+        if allow_unverified_fips_probe() {
+            emit_warning(
+                "Cross-compile detected with no target runner: skipping runtime FIPS_mode() check \
+                 because ALLOW_UNVERIFIED_FIPS_PROBE=1 is set. Build-time link probe passed; \
+                 the runtime constructor in fips_runtime_check.c will assert FIPS mode at \
+                 process startup.",
+            );
+            return Ok(());
+        }
+        return Err(unverified_fips_error(
+            "Cross-compile detected with no target runner (CARGO_TARGET_<TRIPLE>_RUNNER unset): \
+             runtime FIPS_mode() check not performed",
+        ));
     };
 
     let runtime_result = execute_os(program.as_os_str(), &run_args);
     let _ = std::fs::remove_file(exec_path);
 
     if !runtime_result.executed {
-        emit_warning(format!(
-            "FIPS runtime check skipped: probe linked but could not be executed via {program}. \
-             Relying on the build-time link probe and the runtime constructor. \
+        let detail = format!(
+            "FIPS runtime check could not execute the probe via {program}. \
              Spawn error: {spawn_error}. Stderr: {stderr}",
             program = program.to_string_lossy(),
             spawn_error = runtime_result
@@ -210,8 +233,15 @@ pub(crate) fn run_fips_probe(exec_path: &Path, crypto_lib: &ResolvedLib) -> Resu
                 .as_deref()
                 .unwrap_or("unknown error"),
             stderr = runtime_result.stderr,
-        ));
-        return Ok(());
+        );
+        if allow_unverified_fips_probe() {
+            emit_warning(format!(
+                "{detail} Skipping because ALLOW_UNVERIFIED_FIPS_PROBE=1 is set; \
+                 relying on the build-time link probe and the runtime constructor."
+            ));
+            return Ok(());
+        }
+        return Err(unverified_fips_error(&detail));
     }
     if runtime_result.status {
         emit_warning(
@@ -230,16 +260,25 @@ pub(crate) fn run_fips_probe(exec_path: &Path, crypto_lib: &ResolvedLib) -> Resu
             stderr = runtime_result.stderr,
         ));
     }
-    emit_warning(format!(
-        "FIPS runtime check skipped: probe ran via {program} but exited unexpectedly. \
-         Relying on the build-time link probe and the runtime constructor. \
-         Exit code: {exit_code:?}. Stderr: {stderr}",
+    // Unexpected exit (crash, integrity-test failure, wrong signal):
+    // previously a warning + Ok, which reported "FIPS verified" for a
+    // library that may abort at startup. Fail closed unless the user
+    // explicitly opted out of runtime verification.
+    let detail = format!(
+        "FIPS runtime probe ran via {program} but exited unexpectedly \
+         (exit code: {exit_code:?}). Stderr: {stderr}",
         program = program.to_string_lossy(),
         exit_code = runtime_result.exit_code,
         stderr = runtime_result.stderr,
-    ));
-
-    Ok(())
+    );
+    if allow_unverified_fips_probe() {
+        emit_warning(format!(
+            "{detail} Skipping because ALLOW_UNVERIFIED_FIPS_PROBE=1 is set; \
+             relying on the build-time link probe and the runtime constructor."
+        ));
+        return Ok(());
+    }
+    Err(unverified_fips_error(&detail))
 }
 
 /// Returns `CARGO_TARGET_<TRIPLE>_RUNNER` as `[program, args...]`, if set.

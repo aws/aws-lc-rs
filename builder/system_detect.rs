@@ -25,9 +25,13 @@
 //!    ordering while also recognizing AWS-LC's native package names.
 //!
 //! Treat `OPENSSL_*`, pkg-config metadata, and the paths they select as trusted
-//! build inputs. For FIPS builds, validation may load and execute a candidate
-//! before adoption, including shared-library initialization and candidates later
-//! rejected. Set `<crate>_USE_SYSTEM=0` to skip automatic discovery.
+//! build inputs. Discovery itself is opt-in (see `get_builder`): it runs only
+//! when `<crate>_USE_SYSTEM=1` is set or an `OPENSSL_*` variable explicitly
+//! points at an install, so a merely-present system AWS-LC never silently
+//! replaces the bundled sources. During auto-detection a FIPS candidate is
+//! only link-probed, never executed; executing a candidate's code is
+//! reserved for the explicit `<crate>_SYSTEM_DIR` path. Set
+//! `<crate>_USE_SYSTEM=0` to skip automatic discovery entirely.
 //!
 //! Cross-compilation discovery is left to the `pkg_config` crate, which refuses
 //! to run unless `PKG_CONFIG_ALLOW_CROSS=1` (again matching `openssl-sys`). The
@@ -39,7 +43,6 @@ use crate::system_library::{
 };
 use crate::{
     emit_warning, get_system_bindings_path, get_system_skip_version_check, optional_env_target,
-    use_system,
 };
 use std::path::{Path, PathBuf};
 
@@ -155,16 +158,13 @@ fn bindings_prefix_from_include_dir(include_dir: &Path) -> Option<PathBuf> {
 /// `None` when no candidate is a usable AWS-LC, signaling the caller to fall
 /// back to a source build.
 pub(crate) fn detect_system_awslc(manifest_dir: &Path) -> Option<SystemLib> {
-    // Rejecting a candidate and falling back to source is the normal, healthy
-    // outcome, so only escalate to a cargo:warning when a system install is
-    // *required* (USE_SYSTEM=1); otherwise emit a plain note (shown under `-vv`)
-    // to avoid spamming builds that merely have a non-AWS-LC OpenSSL around.
+    // Rejections are always reported as cargo:warnings: detection only
+    // runs on explicit opt-in now (USE_SYSTEM=1 or an OPENSSL_* pointer),
+    // so a rejection is actionable information the user asked for, not
+    // noise from a merely-present non-AWS-LC OpenSSL. (Previously these
+    // were bare `println!`s, invisible in normal builds.)
     let report_rejection = |message: String| {
-        if use_system() == Some(true) {
-            emit_warning(message);
-        } else {
-            println!("{message}");
-        }
+        emit_warning(message);
     };
 
     for layout in detect_candidate_layouts() {
@@ -174,6 +174,10 @@ pub(crate) fn detect_system_awslc(manifest_dir: &Path) -> Option<SystemLib> {
             get_system_bindings_path(),
             get_system_skip_version_check(),
         );
+        // Auto-detected candidates are link-probed only, never executed;
+        // running a discovered candidate's constructors before trust is
+        // established is reserved for the explicit SYSTEM_DIR path.
+        sys.set_execute_fips_probe(false);
         match sys.probe() {
             Ok(()) => {
                 emit_warning(format!(

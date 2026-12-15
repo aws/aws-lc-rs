@@ -10,9 +10,9 @@
 //! one, locates the bindings, copies them into `OUT_DIR`, and emits the
 //! appropriate `cargo:` directives.
 
-use crate::fips_probe::verify_fips_install;
+use crate::fips_probe::{compile_fips_probe, verify_fips_install};
 use crate::{
-    copy_writable, crate_env_var_name, emit_warning, is_fips_build, is_fips_crate,
+    copy_writable, crate_env_var_name, emit_warning, execute_command, is_fips_build, is_fips_crate,
     is_static_library, is_unstable, link_fips_runtime_check, out_dir, target_env, target_os,
     use_out_dir_bindings, Builder, OutputLibType,
 };
@@ -149,6 +149,11 @@ pub(crate) struct SystemLib {
     /// need not re-parse `base.h`. `None` until resolved (or when
     /// `skip_version_check` bypassed resolution).
     fips_version: RefCell<Option<u32>>,
+    /// Whether FIPS validation may *execute* a probe linked against this
+    /// candidate. Explicit `SYSTEM_DIR` installs (user-named, trusted)
+    /// default to `true`; auto-detected candidates set `false` and are
+    /// link-probed only, so discovery never runs untrusted constructors.
+    execute_fips_probe: std::cell::Cell<bool>,
 }
 
 impl SystemLib {
@@ -186,7 +191,12 @@ impl SystemLib {
             ssl_lib: RefCell::new(None),
             validated_bindings: RefCell::new(None),
             fips_version: RefCell::new(None),
+            execute_fips_probe: std::cell::Cell::new(true),
         }
+    }
+
+    pub(crate) fn set_execute_fips_probe(&self, execute: bool) {
+        self.execute_fips_probe.set(execute);
     }
 
     /// The directory to record (via `set_system_dir`) once this install is
@@ -364,16 +374,42 @@ impl SystemLib {
         let bindings =
             resolve_bindings(self.layout.bindings_prefix.as_deref(), &self.bindings_file)?;
 
+        // Tie the bindings file to the actual library: a mismatched pair
+        // (bindings generated for a different AWS-LC version/ABI than the
+        // `.so`/`.a` being linked) otherwise surfaces only as struct-layout
+        // corruption or undefined-symbol failures at application runtime.
+        verify_bindings_match_library(&bindings, &crypto_lib.path, include_dir)?;
+
         if is_fips_build() {
-            // This may execute code from the trusted FIPS candidate before
-            // validation completes. See `system_detect` for the trust model. The
-            // matching startup self-check link directive is emitted in `link`.
-            verify_fips_install(
-                self.manifest_dir.as_path(),
-                include_dir,
-                crypto_lib,
-                lib_dir,
-            )?;
+            if self.execute_fips_probe.get() {
+                // Explicitly named (trusted) install: compile, link, and
+                // run the probe. The matching startup self-check link
+                // directive is emitted in `link`.
+                verify_fips_install(
+                    self.manifest_dir.as_path(),
+                    include_dir,
+                    crypto_lib,
+                    lib_dir,
+                )?;
+            } else {
+                // Auto-detected candidate: link-probe only. Linking does
+                // not execute the candidate's constructors; running the
+                // probe is reserved for explicitly named installs. The
+                // startup self-check linked in `link` still asserts FIPS
+                // mode at process startup.
+                let probe_exec = compile_fips_probe(
+                    self.manifest_dir.as_path(),
+                    include_dir,
+                    crypto_lib,
+                    lib_dir,
+                )?;
+                let _ = std::fs::remove_file(&probe_exec);
+                emit_warning(
+                    "Auto-detected FIPS candidate link-probed but not executed \
+                     during detection; execution is reserved for explicit \
+                     SYSTEM_DIR installs.",
+                );
+            }
         }
 
         self.validated_bindings.replace(Some(bindings.clone()));
@@ -889,6 +925,162 @@ fn msvc_has_sibling_dll(lib_dir: &Path, name: &str) -> bool {
 // Bindings resolution
 // =============================================================================
 
+/// Core symbols every AWS-LC bindings file must declare; used to spot-check
+/// that a bindings file and the library being linked belong together.
+const REQUIRED_BINDING_SYMBOLS: &[&str] = &["CRYPTO_library_init", "EVP_PKEY_new", "SHA256"];
+
+/// Extracts the `link_name` declared for `fn_name` in generated bindings
+/// text (searching backwards from the declaration), falling back to the
+/// plain Rust name when no explicit `link_name` is present.
+fn bindings_link_name(content: &str, fn_name: &str) -> Option<String> {
+    let needle = format!("pub fn {fn_name}(");
+    let pos = content.find(&needle)?;
+    // Bound the window at the previous function declaration so a
+    // preceding function's `link_name` is never attributed to this one.
+    let mut window_start = content[..pos].rfind("pub fn ").map(|p| p + 1).unwrap_or(0);
+    window_start = window_start.max(pos.saturating_sub(512));
+    while window_start < pos && !content.is_char_boundary(window_start) {
+        window_start += 1;
+    }
+    let window = &content[window_start..pos];
+    let link_marker = "link_name = \"";
+    window
+        .rfind(link_marker)
+        .map(|start| {
+            let rest = &window[start + link_marker.len()..];
+            rest.split('"').next().unwrap_or(fn_name).to_string()
+        })
+        .or_else(|| Some(fn_name.to_string()))
+}
+
+/// Extracts a `X.Y.Z` version literal following `AWSLC_VERSION_NUMBER_STRING`
+/// in generated bindings text, if present.
+fn bindings_version_string(content: &str) -> Option<String> {
+    let pos = content.find("AWSLC_VERSION_NUMBER_STRING")?;
+    let window = &content[pos..content.len().min(pos + 512)];
+    let start = window.find('"')? + 1;
+    let rest = &window[start..];
+    let end = rest.find('"')?;
+    let candidate = rest[..end]
+        .trim_end_matches('\0')
+        .strip_suffix("\\0")
+        .unwrap_or(rest[..end].trim_end_matches('\0'));
+    let parts: Vec<&str> = candidate.split('.').collect();
+    if parts.len() == 3 && parts.iter().all(|p| p.parse::<u32>().is_ok()) {
+        Some(candidate.to_string())
+    } else {
+        None
+    }
+}
+
+fn symbol_table_contains(output: &str, symbol: &str) -> bool {
+    let bare = symbol.strip_prefix('_').unwrap_or(symbol);
+    output.split_whitespace().any(|token| {
+        let token = token.split('@').next().unwrap_or(token);
+        let token_bare = token.strip_prefix('_').unwrap_or(token);
+        token == symbol || token == bare || token_bare == bare
+    })
+}
+
+/// Cross-checks a resolved bindings file against the library it will be
+/// linked with: required symbols declared in the bindings must be exported
+/// by the library (checked with `nm`/`objdump` when available), and a
+/// version string embedded in the bindings must match the headers.
+///
+/// Inconclusive environments (no symbol tool, unreadable symbol table,
+/// bindings declaring none of the required symbols) warn and pass rather
+/// than failing: this is a consistency spot-check on top of the existing
+/// version-floor validation, not a replacement for it, and the
+/// `SYSTEM_SKIP_VERSION_CHECK` escape hatch remains available.
+fn verify_bindings_match_library(
+    bindings_path: &Path,
+    lib_path: &Path,
+    include_dir: &Path,
+) -> Result<(), String> {
+    let content = std::fs::read_to_string(bindings_path).map_err(|e| {
+        format!(
+            "Failed to read bindings file {} for consistency check: {e}",
+            bindings_path.display()
+        )
+    })?;
+
+    // Version embedded in the bindings, when present, must match headers.
+    if let Some(bindings_version) = bindings_version_string(&content) {
+        if let Ok(header_version) = validate_and_extract_version(include_dir) {
+            if bindings_version != header_version {
+                return Err(format!(
+                    "Bindings file {} declares AWS-LC version {bindings_version} but the \
+                     headers at {} declare {header_version}; the bindings and library \
+                     installs do not belong together. Regenerate/install matching bindings, \
+                     or set {} to point at the correct bindings file.",
+                    bindings_path.display(),
+                    include_dir.display(),
+                    crate_env_var_name("SYSTEM_BINDINGS"),
+                ));
+            }
+        }
+    }
+
+    let required: Vec<(String, String)> = REQUIRED_BINDING_SYMBOLS
+        .iter()
+        .filter_map(|name| {
+            bindings_link_name(&content, name).map(|link| ((*name).to_string(), link))
+        })
+        .collect();
+    if required.is_empty() {
+        emit_warning(format!(
+            "Could not verify bindings file {} against {} \
+             (none of the required symbols {} are declared); skipping the consistency check.",
+            bindings_path.display(),
+            lib_path.display(),
+            REQUIRED_BINDING_SYMBOLS.join(", ")
+        ));
+        return Ok(());
+    }
+
+    #[cfg(unix)]
+    {
+        let attempts: &[(&str, &[&str])] = &[
+            ("nm", &["-D", "--defined-only"]),
+            ("nm", &[]),
+            ("llvm-nm", &[]),
+            ("objdump", &["-T"]),
+        ];
+        for (tool, flags) in attempts {
+            let mut args: Vec<&std::ffi::OsStr> = flags.iter().map(std::ffi::OsStr::new).collect();
+            args.push(lib_path.as_os_str());
+            let result = execute_command(tool.as_ref(), &args);
+            if !result.executed || !result.status {
+                continue;
+            }
+            let output = format!("{}\n{}", result.stdout, result.stderr);
+            if output.split_whitespace().count() < 3 {
+                // Empty/unrecognized symbol table (e.g. a placeholder
+                // archive in tests): inconclusive, do not fail.
+                continue;
+            }
+            for (rust_name, link_name) in &required {
+                if !symbol_table_contains(&output, link_name) {
+                    return Err(format!(
+                        "Bindings file {} link_name for {rust_name} ({link_name}) is not exported \
+                         by {}; the bindings and library do not belong together.",
+                        bindings_path.display(),
+                        lib_path.display()
+                    ));
+                }
+            }
+            return Ok(());
+        }
+        emit_warning(format!(
+            "Could not verify bindings file {} against {} with nm/objdump; \
+             skipping the symbol consistency check.",
+            bindings_path.display(),
+            lib_path.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Locates pre-generated bindings, either from the explicit override or the
 /// conventional install location populated by AWS-LC's `CMake` install (see
 /// <https://github.com/aws/aws-lc/pull/2999>, AWS-LC v1.68.0+).
@@ -936,6 +1128,47 @@ fn resolve_bindings(
         prefix.display(),
         crate_env_var_name("SYSTEM_BINDINGS"),
     ))
+}
+
+#[cfg(test)]
+mod bindings_consistency_tests {
+    use super::*;
+
+    #[test]
+    fn extracts_link_name_and_version_from_bindings_text() {
+        let content = r#"pub const AWSLC_VERSION_NUMBER_STRING: &[u8; 8] = b"5.16.0\0";
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_CRYPTO_library_init"]
+    pub fn CRYPTO_library_init() -> i32;
+    pub fn EVP_PKEY_new() -> *mut u8;
+}"#;
+        assert_eq!(
+            bindings_link_name(content, "CRYPTO_library_init").as_deref(),
+            Some("aws_lc_0_48_0_CRYPTO_library_init")
+        );
+        assert_eq!(
+            bindings_link_name(content, "EVP_PKEY_new").as_deref(),
+            Some("EVP_PKEY_new")
+        );
+        assert_eq!(bindings_link_name(content, "SHA256"), None);
+        assert_eq!(bindings_version_string(content).as_deref(), Some("5.16.0"));
+        assert_eq!(bindings_version_string("// bindings"), None);
+    }
+
+    #[test]
+    fn symbol_table_lookup_handles_versions_and_leading_underscore() {
+        let output = "0000 T aws_lc_0_48_0_SHA256@@Base\n                 U printf\n";
+        assert!(symbol_table_contains(output, "aws_lc_0_48_0_SHA256"));
+        assert!(!symbol_table_contains(output, "aws_lc_0_48_0_MISSING"));
+        assert!(symbol_table_contains(
+            "_CRYPTO_library_init",
+            "_CRYPTO_library_init"
+        ));
+        assert!(symbol_table_contains(
+            "_CRYPTO_library_init",
+            "CRYPTO_library_init"
+        ));
+    }
 }
 
 #[cfg(test)]

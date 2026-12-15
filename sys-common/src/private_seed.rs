@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
 use crate::{
-    CBB_finish, CBB_init_fixed, ERR_peek_error, ERR_peek_last_error, ERR_put_error,
+    CBB_finish, CBB_init_fixed, ERR_peek_last_error, ERR_pop_to_mark, ERR_put_error, ERR_set_mark,
     EVP_PKEY_get_raw_private_key, EVP_PKEY_id, EVP_marshal_private_key, OPENSSL_cleanse, CBB,
     ERR_GET_LIB, ERR_GET_REASON, ERR_LIB_CRYPTO, ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER,
-    EVP_PKEY, EVP_PKEY_PQDSA, EVP_R_BUFFER_TOO_SMALL, EVP_R_DECODE_ERROR, EVP_R_NOT_A_PRIVATE_KEY,
-    EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE,
+    ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED, EVP_PKEY, EVP_PKEY_PQDSA, EVP_R_BUFFER_TOO_SMALL,
+    EVP_R_DECODE_ERROR, EVP_R_NOT_A_PRIVATE_KEY, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE,
 };
 use core::ffi::c_int;
 use core::mem::MaybeUninit;
@@ -54,9 +54,11 @@ macro_rules! fail {
 
 /// Returns 1 and writes the stored private seed, or returns 0 on error. If `out` is null,
 /// only its required length is written. On AWS-LC 4.x, only ML-DSA keys can retain a seed.
-/// This Rust fallback does not add a symbol to the linked C library. If an expanded-only
-/// ML-DSA key is queried with errors already queued, the 4.x encoder's
-/// `EVP_R_NOT_A_PRIVATE_KEY` is left on the queue.
+/// This Rust fallback does not add a symbol to the linked C library. For an expanded-only
+/// ML-DSA key, the 4.x encoder's `EVP_R_NOT_A_PRIVATE_KEY` is translated to
+/// `EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE` (matching the native 5.x
+/// implementation) using an error-queue mark, so errors the caller queued before
+/// the call are preserved in order and only the encoder's errors are removed.
 ///
 /// # Safety
 /// Non-null `key` must point to a live `EVP_PKEY`. Non-null `out_len` must be writable and,
@@ -85,27 +87,36 @@ pub unsafe extern "C" fn EVP_PKEY_get_private_seed(
     let mut cbb = MaybeUninit::<CBB>::uninit();
     // A fixed CBB needs no cleanup and never reallocates the secret into another buffer.
     if unsafe { CBB_init_fixed(cbb.as_mut_ptr(), der.0.as_mut_ptr(), der.0.len()) } != 1 {
-        return 0;
+        return fail!(ERR_LIB_CRYPTO, ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED);
     }
-    let queue_was_empty = unsafe { ERR_peek_error() } == 0;
+    // Mark the newest pre-existing error (if any) so the encoder's errors
+    // can be removed with `ERR_pop_to_mark` without touching the caller's
+    // queue. When the queue is empty `ERR_set_mark` returns 0 and marks
+    // nothing; `ERR_pop_to_mark` then removes all errors, which are
+    // exactly the encoder's. Both cases are handled by the mark/pop pair.
+    unsafe { ERR_set_mark() };
     if unsafe { EVP_marshal_private_key(cbb.as_mut_ptr(), key) } != 1 {
-        // 4.x reports NOT_A_PRIVATE_KEY for an expanded-only private key. Translate that
-        // diagnostic on a fresh queue. Otherwise leave the encoder's single error in place:
-        // the public ERR API cannot remove just the newest error without a caller-owned mark.
-        if queue_was_empty {
-            let err = unsafe { ERR_peek_last_error() };
-            if ERR_GET_LIB(err) == ERR_LIB_EVP as c_int
-                && ERR_GET_REASON(err) == EVP_R_NOT_A_PRIVATE_KEY as c_int
-            {
-                unsafe { crate::ERR_get_error() };
-                return fail!(ERR_LIB_EVP, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
-            }
+        // 4.x reports NOT_A_PRIVATE_KEY for an expanded-only private key.
+        // Translate that diagnostic to the native 5.x
+        // NOT_SUPPORTED result: peek the newest encoder error, pop every
+        // error added since the mark (one or many, preserving the
+        // caller's older queue), then push the translated error. The
+        // previous implementation discarded an `ERR_get_error()` result
+        // here, which pops the *oldest* error -- scrambling the queue
+        // whenever more than one error was present. Other encoder
+        // failures keep their original diagnostic on the queue.
+        let err = unsafe { ERR_peek_last_error() };
+        if ERR_GET_LIB(err) == ERR_LIB_EVP as c_int
+            && ERR_GET_REASON(err) == EVP_R_NOT_A_PRIVATE_KEY as c_int
+        {
+            unsafe { ERR_pop_to_mark() };
+            return fail!(ERR_LIB_EVP, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
         }
         return 0;
     }
     let mut len = 0;
     if unsafe { CBB_finish(cbb.as_mut_ptr(), ptr::null_mut(), &mut len) } != 1 {
-        return 0;
+        return fail!(ERR_LIB_EVP, EVP_R_BUFFER_TOO_SMALL);
     }
     let Some(seed) = der.0.get(..len).and_then(mldsa_seed) else {
         return fail!(ERR_LIB_EVP, EVP_R_DECODE_ERROR);

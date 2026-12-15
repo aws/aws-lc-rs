@@ -67,6 +67,14 @@ x86_64_pc_windows_msvc
 x86_64_unknown_linux_gnu
 x86_64_unknown_linux_musl
 
+The default feature set enables `all-bindings`, which compiles the full
+per-platform bindings module (~28k lines) even if you use only a few symbols.
+Consumers that only need the core crypto API can opt out with
+`default-features = false` to use the much smaller `universal` bindings
+instead. The universal bindings are only ABI-correct on 64-bit LP64 targets;
+on 32-bit or Windows (LLP64) targets the build script falls back to
+`bindgen` rather than using ABI-incorrect universal bindings.
+
 ### Use of prebuilt NASM objects
 
 For Windows x86 and x86-64, NASM is required for assembly code compilation. On these platforms,
@@ -95,6 +103,11 @@ and are [available for inspection](https://github.com/aws/aws-lc-rs/tree/main/aw
 For each PR submitted,
 [CI verifies](https://github.com/aws/aws-lc-rs/blob/main/.github/workflows/tests.yml)
 that the NASM objects newly built from source match the NASM objects currently in the repository.
+At build time, every prebuilt object is verified against an embedded SHA-256
+manifest before use, and combining prebuilt objects with `OPENSSL_SMALL`
+(including automatic small mode at opt-level `s`/`z`) fails the build: the
+prebuilt objects cannot apply size-optimization definitions, so install NASM
+or disable small mode instead.
 
 ## Using a system-installed AWS-LC
 
@@ -108,20 +121,23 @@ AWS_LC_SYS_SYSTEM_DIR=/path/to/aws-lc-install cargo build
 
 ### Automatic detection
 
-You don't have to set `AWS_LC_SYS_SYSTEM_DIR` explicitly. When it is unset, the
-build script tries to discover a usable AWS-LC from common OpenSSL-compatible
-environment variables and pkg-config metadata, and links it if found; otherwise
-it falls back to building the bundled source.
-This makes the crate link against the AWS-LC provided by the surrounding
-environment (for example, the AWS-LC present in a build's dependency closure)
-with no extra configuration.
+Discovery is opt-in. When `AWS_LC_SYS_SYSTEM_DIR` is unset, the build script
+tries to discover a usable AWS-LC only if you explicitly ask for one — either
+with `AWS_LC_SYS_USE_SYSTEM=1`, or by pointing at an install with
+`OPENSSL_DIR` / `OPENSSL_INCLUDE_DIR` / `OPENSSL_LIB_DIR` (the `openssl-sys`
+convention, where those variables are a statement of intent). A merely-present
+system AWS-LC found via pkg-config alone no longer silently replaces the
+bundled, pinned sources; with neither opt-in set, the bundled source is always
+built. To use the AWS-LC provided by the surrounding environment (for example,
+the AWS-LC present in a build's dependency closure), set
+`AWS_LC_SYS_USE_SYSTEM=1` or point `OPENSSL_DIR` at it.
 
-Paths selected by these variables or pkg-config are trusted build inputs. With
-the `fips` feature, validation may load and execute a candidate before adoption,
-including shared-library initialization and candidates later rejected. The
-probe runs only when the host can launch the target directly or through
-`CARGO_TARGET_<TRIPLE>_RUNNER`. To disable automatic detection, leave
-`AWS_LC_SYS_SYSTEM_DIR` unset and set `AWS_LC_SYS_USE_SYSTEM=0`.
+Paths selected by these variables or pkg-config are trusted build inputs. During
+auto-detection a FIPS candidate is only *link*-probed, never executed; executing
+a candidate's code is reserved for the explicit `AWS_LC_SYS_SYSTEM_DIR` path,
+whose probe runs only when the host can launch the target directly or through
+`CARGO_TARGET_<TRIPLE>_RUNNER`. To disable automatic detection entirely, set
+`AWS_LC_SYS_USE_SYSTEM=0`.
 
 Discovery order, highest precedence first:
 
@@ -155,18 +171,21 @@ own; it only ever *adds* the option of linking a suitable system install.
 
 Use `AWS_LC_SYS_USE_SYSTEM` to control this behavior:
 
-* **unset** — detect; link a usable system AWS-LC if found, else build from source.
+* **unset** — build from source, unless `OPENSSL_DIR` / `OPENSSL_INCLUDE_DIR` /
+  `OPENSSL_LIB_DIR` points at an install, in which case detection runs
+  (best-effort) and a usable system AWS-LC is linked.
 * **`0`** (or `false`/`no`/`off`) — skip detection entirely; always build from source.
-* **`1`** (or `true`/`yes`/`on`) — require a system AWS-LC; if none is found, the
-  build fails instead of falling back to source.
+* **`1`** (or `true`/`yes`/`on`) — detect from all sources (including pkg-config)
+  and require a system AWS-LC; if none is found, the build fails instead of
+  falling back to source.
 
 `AWS_LC_SYS_USE_SYSTEM` governs only the *automatic* detection that runs when no
 explicit prefix is given. Setting both `AWS_LC_SYS_SYSTEM_DIR` and
 `AWS_LC_SYS_USE_SYSTEM=0` is contradictory and fails the build.
 
-Detection is quiet by default: when no system install is adopted the build
-simply falls back to source. To see which locations were probed and why each
-candidate was rejected, build verbosely with `cargo build -vv`.
+Because detection now runs only on explicit opt-in, a rejected candidate is
+reported as a `cargo:warning` (rather than only under `cargo build -vv`) so the
+reason is visible in normal builds.
 
 The layout, linkage, bindings, and version requirements described below apply
 to auto-detected installs exactly as they do to `AWS_LC_SYS_SYSTEM_DIR`.
@@ -265,6 +284,63 @@ cover both `libcrypto` and `libssl`. AWS-LC's `-DGENERATE_RUST_BINDINGS=ON`
 produces such a combined file by default; if you supply your own bindings
 via `AWS_LC_SYS_SYSTEM_BINDINGS`, ensure they include the `ssl` symbols
 or you may get link errors when the `ssl` feature is on.
+
+The resolved bindings are cross-checked against the library being linked
+(core symbols declared by the bindings must be exported by the library, and
+an AWS-LC version embedded in the bindings must match the headers), so a
+mismatched bindings/library pair fails the build instead of surfacing as
+runtime symbol or layout errors.
+
+## Build verification, sanitizers, and tests
+
+Several build-time safety probes fail closed (they previously warned and
+continued). Each has an explicit, opt-in escape hatch for environments where
+the probe genuinely cannot run:
+
+* **GCC `memcmp` bug check (`builder/cc_builder.rs`)**: with a GCC that may
+  contain bug [95189](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=95189)
+  (9.0–9.3, 10.0–10.1, or an undeterminable version), a probe that cannot
+  build or run — including cross-compiling without a runner — fails the
+  build. Set `AWS_LC_SYS_ALLOW_UNVERIFIED_MEMCMP=1` to proceed unverified.
+  A probe that *demonstrates* the bug always fails.
+* **FIPS runtime probe**: a system FIPS candidate whose runtime probe cannot
+  execute, or exits unexpectedly, fails verification. Set
+  `AWS_LC_SYS_ALLOW_UNVERIFIED_FIPS_PROBE=1` to rely on the link probe and
+  startup constructor alone.
+* **External bindgen**: versions older than 0.69.5 (or unparseable
+  `bindgen --version` output) fail the build. Set
+  `AWS_LC_SYS_ALLOW_OLD_BINDGEN=1` to keep the previous proceed-anyway behavior.
+* **Boolean environment variables**: a set-but-unparseable boolean (for
+  example `AWS_LC_SYS_STATIC=maybe`) now fails the build with the variable
+  name instead of silently meaning "unset". Accepted values are unchanged:
+  digit-leading = true, `y*`/`t*`/`on*` = true, `n*`/`f*`/`off*` = false
+  (case-insensitive); empty means unset.
+
+Sanitizer builds use the CMake builder: set
+`AWS_LC_SYS_SANITIZER=asan|msan|tsan|ubsan` (a conflicting
+`AWS_LC_SYS_CMAKE_BUILDER=0` now fails instead of silently dropping the
+sanitizer). An explicitly configured `CC`/`CXX` (for example a
+`CC="sccache clang"` launcher) is preserved rather than overwritten with
+plain `clang`. Note that MSan is incompatible with FIPS builds, and TSan
+forces a Release `libcrypto` build (see `builder/cmake_builder.rs`).
+For FIPS builds the Go build cache defaults to a per-`OUT_DIR` directory;
+set `GOCACHE` globally to share it across builds.
+
+This crate requires `std` (the bindings use `std::os::raw` types throughout);
+there is no `no_std` configuration.
+
+Parallelism and caching: the cc builder compiles translation units in
+parallel (honoring Cargo's jobserver / `-j`), the CMake builder prefers
+Ninja when available, and `CC="sccache gcc"` /
+`CMAKE_C_COMPILER_LAUNCHER=sccache` work for compiler caching.
+
+Run the sanity tests with `cargo test --test sanity-tests`, and the builder
+unit tests (which `cargo test` does not discover) with `make test-builder`.
+
+Async I/O note: this crate is a synchronous FFI layer with no async runtime
+of its own. In async applications, pump data through memory BIOs
+(`BIO_s_mem`) from your event loop (or `spawn_blocking` for socket/file BIOs)
+rather than performing blocking socket BIO operations on async workers.
 
 ## Optimizing for binary size
 

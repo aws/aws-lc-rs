@@ -233,6 +233,15 @@ impl CmakeBuilder {
         }
         if let Some(generator) = optional_env_optional_crate_target("CMAKE_GENERATOR") {
             set_env("CMAKE_GENERATOR", generator);
+        } else if target_os() != "windows"
+            && execute_command("ninja".as_ref(), &["--version".as_ref()]).status
+        {
+            // Ninja's startup and scheduling overhead is measurably lower
+            // than Make's for the several hundred translation units here,
+            // and it honors Cargo's jobserver directly. Only auto-select
+            // when no generator was requested; Windows keeps its existing
+            // generator selection (MSVC toolset handling, FIPS Ninja).
+            cmake_cfg.generator("Ninja");
         }
 
         if OutputLibType::default() == OutputLibType::Dynamic {
@@ -442,7 +451,10 @@ impl CmakeBuilder {
                      executable. Falling back to target-based selection: {}. If the build fails \
                      during assembly, verify that the selected script is appropriate for your \
                      build environment.",
-                fallback_script.file_name().unwrap().to_str().unwrap()
+                fallback_script
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
             ));
             fallback_script
         }
@@ -478,8 +490,7 @@ impl CmakeBuilder {
             cmake_cfg.generator("Ninja");
             let env_map = self
                 .collect_vcvarsall_bat()
-                .map_err(|x| panic!("{}", x))
-                .unwrap();
+                .expect("failed to collect MSVC environment from vcvarsall.bat");
             for (key, value) in env_map {
                 cmake_cfg.env(key, value);
             }
@@ -564,11 +575,24 @@ impl CmakeBuilder {
         emit_warning("!!!   Using pre-built NASM binaries   !!!");
         emit_warning("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!");
         if is_small() {
-            emit_warning(
-                "Prebuilt NASM objects cannot apply size-optimization definitions. \
-                 Install NASM to minimize Windows assembly code.",
+            // Prebuilt objects were assembled without small-mode defines;
+            // pairing them with small-mode C code is an ABI mismatch.
+            // Fail closed (mirrors the cc builder) instead of warning and
+            // proceeding with mismatched assembly.
+            panic!(
+                "OPENSSL_SMALL is enabled but the prebuilt NASM objects cannot \
+                 apply size-optimization definitions. Install NASM, or unset \
+                 {} (and avoid opt-level s/z automatic small mode).",
+                crate::crate_env_var_name("SMALL")
             );
         }
+
+        // The copy itself is done by the selected script below, outside
+        // Rust; verify every shipped object against the embedded
+        // SHA-256 manifest first so a tampered `.obj` fails here.
+        crate::nasm_builder::verify_all_prebuilt_nasm_objects(
+            &self.manifest_dir.join("builder").join("prebuilt-nasm"),
+        );
 
         let script_path = self.select_prebuilt_nasm_script();
         let script_path = script_path.display().to_string();
@@ -606,7 +630,7 @@ impl CmakeBuilder {
     /// Resolves the active sanitizer from either the `asan` Cargo feature flag
     /// (kept for backward compatibility) or the `AWS_LC_SYS_SANITIZER` /
     /// `AWS_LC_FIPS_SYS_SANITIZER` environment variable (preferred). Supported
-    /// values: `asan`, `msan`, `tsan`.
+    /// values: `asan`, `msan`, `tsan`, `ubsan` (alias `undefined`).
     fn configure_sanitizer(cmake_cfg: &mut cmake::Config) {
         let feature_sanitizer = if cfg!(feature = "asan") {
             Some("asan")
@@ -631,8 +655,14 @@ impl CmakeBuilder {
         if let Some(san) = active_sanitizer {
             // Default to clang through the generic variables: as in cc-rs, any
             // target-specific or build-kind compiler selection takes precedence.
-            set_env("CC", "clang");
-            set_env("CXX", "clang++");
+            // Preserve an explicitly configured compiler (e.g. a
+            // `CC="sccache clang"` launcher wrapper) instead of clobbering it.
+            if crate::optional_env_target("CC").is_none() {
+                set_env("CC", "clang");
+            }
+            if crate::optional_env_target("CXX").is_none() {
+                set_env("CXX", "clang++");
+            }
 
             match san {
                 "asan" => {
@@ -667,8 +697,14 @@ impl CmakeBuilder {
                     // always uses -DCMAKE_BUILD_TYPE=Release.
                     cmake_cfg.profile("Release");
                 }
+                "ubsan" | "undefined" => {
+                    cmake_cfg.define("UBSAN", "1");
+                }
                 other => {
-                    panic!("Unsupported sanitizer: '{other}'. Supported values: asan, msan, tsan")
+                    panic!(
+                        "Unsupported sanitizer: '{other}'. \
+                         Supported values: asan, msan, tsan, ubsan"
+                    )
                 }
             }
         }

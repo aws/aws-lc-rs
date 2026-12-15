@@ -212,9 +212,18 @@ fn expanded_key_preserves_queued_error() {
         assert_ne!(caller_error, 0);
 
         assert_eq!(EVP_PKEY_get_private_seed(key.0, null_mut(), &mut len), 0);
+        // The caller's queued error is preserved first/in order, and the
+        // expanded-key failure is translated to the native
+        // NOT_SUPPORTED_FOR_THIS_KEYTYPE result (the fallback removes the
+        // 4.x encoder's NOT_A_PRIVATE_KEY via an error-queue mark instead
+        // of leaving it, or popping the caller's oldest error, behind).
         assert_eq!(ERR_get_error(), caller_error);
-        // The legacy encoder may leave its own reason on a nonempty queue.
-        assert_eq!(ERR_GET_LIB(ERR_get_error()), ERR_LIB_EVP);
+        let translated = ERR_get_error();
+        assert_eq!(ERR_GET_LIB(translated), ERR_LIB_EVP);
+        assert_eq!(
+            ERR_GET_REASON(translated),
+            EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE
+        );
         assert_eq!(ERR_get_error(), 0);
     }
 }

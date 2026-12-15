@@ -11,7 +11,6 @@
     clippy::cast_possible_wrap,
     clippy::default_trait_access,
     clippy::doc_markdown,
-    clippy::missing_safety_doc,
     clippy::must_use_candidate,
     clippy::possible_missing_else,
     clippy::ptr_as_ptr,
@@ -23,7 +22,6 @@
     clippy::used_underscore_binding,
     clippy::useless_transmute,
     dead_code,
-    improper_ctypes,
     non_camel_case_types,
     non_snake_case,
     non_upper_case_globals,
@@ -65,6 +63,13 @@ where
         Self::extract_bit(byte, index)
     }
     #[inline]
+    /// # Safety
+    ///
+    /// The caller must uphold the pointer-validity and bitfield-bounds
+    /// conditions for this generated accessor: `this` must point to a
+    /// live, correctly initialized bitfield unit (or enclosing struct),
+    /// offsets and widths must stay within the unit, and no concurrent
+    /// mutation may occur for the duration of the call.
     pub unsafe fn raw_get_bit(this: *const Self, index: usize) -> bool {
         debug_assert!(index / 8 < core::mem::size_of::<Storage>());
         let byte_index = index / 8;
@@ -95,6 +100,13 @@ where
         *byte = Self::change_bit(*byte, index, val);
     }
     #[inline]
+    /// # Safety
+    ///
+    /// The caller must uphold the pointer-validity and bitfield-bounds
+    /// conditions for this generated accessor: `this` must point to a
+    /// live, correctly initialized bitfield unit (or enclosing struct),
+    /// offsets and widths must stay within the unit, and no concurrent
+    /// mutation may occur for the duration of the call.
     pub unsafe fn raw_set_bit(this: *mut Self, index: usize, val: bool) {
         debug_assert!(index / 8 < core::mem::size_of::<Storage>());
         let byte_index = index / 8;
@@ -135,6 +147,13 @@ where
         val
     }
     #[inline]
+    /// # Safety
+    ///
+    /// The caller must uphold the pointer-validity and bitfield-bounds
+    /// conditions for this generated accessor: `this` must point to a
+    /// live, correctly initialized bitfield unit (or enclosing struct),
+    /// offsets and widths must stay within the unit, and no concurrent
+    /// mutation may occur for the duration of the call.
     pub unsafe fn raw_get(this: *const Self, bit_offset: usize, bit_width: u8) -> u64 {
         debug_assert!(bit_width <= 64);
         debug_assert!(bit_offset / 8 < core::mem::size_of::<Storage>());
@@ -208,6 +227,13 @@ where
         }
     }
     #[inline]
+    /// # Safety
+    ///
+    /// The caller must uphold the pointer-validity and bitfield-bounds
+    /// conditions for this generated accessor: `this` must point to a
+    /// live, correctly initialized bitfield unit (or enclosing struct),
+    /// offsets and widths must stay within the unit, and no concurrent
+    /// mutation may occur for the duration of the call.
     pub unsafe fn raw_set(this: *mut Self, bit_offset: usize, bit_width: u8, val: u64) {
         debug_assert!(bit_width <= 64);
         debug_assert!(bit_offset / 8 < core::mem::size_of::<Storage>());
@@ -386,6 +412,13 @@ impl<const N: usize> __BindgenBitfieldUnit<[u8; N]> {
     #[doc = " Raw pointer get using const generics for compile-time optimization."]
     #[doc = " Uses native word size operations when the field fits in usize."]
     #[inline]
+    /// # Safety
+    ///
+    /// The caller must uphold the pointer-validity and bitfield-bounds
+    /// conditions for this generated accessor: `this` must point to a
+    /// live, correctly initialized bitfield unit (or enclosing struct),
+    /// offsets and widths must stay within the unit, and no concurrent
+    /// mutation may occur for the duration of the call.
     pub const unsafe fn raw_get_const<const BIT_OFFSET: usize, const BIT_WIDTH: u8>(
         this: *const Self,
     ) -> u64 {
@@ -454,6 +487,13 @@ impl<const N: usize> __BindgenBitfieldUnit<[u8; N]> {
     #[doc = " Raw pointer set using const generics for compile-time optimization."]
     #[doc = " Uses native word size operations when the field fits in usize."]
     #[inline]
+    /// # Safety
+    ///
+    /// The caller must uphold the pointer-validity and bitfield-bounds
+    /// conditions for this generated accessor: `this` must point to a
+    /// live, correctly initialized bitfield unit (or enclosing struct),
+    /// offsets and widths must stay within the unit, and no concurrent
+    /// mutation may occur for the duration of the call.
     pub unsafe fn raw_set_const<const BIT_OFFSET: usize, const BIT_WIDTH: u8>(
         this: *mut Self,
         val: u64,
@@ -4570,6 +4610,13 @@ impl static_assertion_at_line_224_error_is_pointer_size_must_be_8_bytes_for_64_b
     }
     #[inline]
     #[allow(unnecessary_transmutes)]
+    /// # Safety
+    ///
+    /// The caller must uphold the pointer-validity and bitfield-bounds
+    /// conditions for this generated accessor: `this` must point to a
+    /// live, correctly initialized bitfield unit (or enclosing struct),
+    /// offsets and widths must stay within the unit, and no concurrent
+    /// mutation may occur for the duration of the call.
     pub unsafe fn static_assertion_at_line_224_error_is_pointer_size_must_be_8_bytes_for_64_bit_raw(
         this: *const Self,
     ) -> ::std::os::raw::c_uint {
@@ -4583,6 +4630,13 @@ impl static_assertion_at_line_224_error_is_pointer_size_must_be_8_bytes_for_64_b
     }
     #[inline]
     #[allow(unnecessary_transmutes)]
+    /// # Safety
+    ///
+    /// The caller must uphold the pointer-validity and bitfield-bounds
+    /// conditions for this generated accessor: `this` must point to a
+    /// live, correctly initialized bitfield unit (or enclosing struct),
+    /// offsets and widths must stay within the unit, and no concurrent
+    /// mutation may occur for the duration of the call.
     pub unsafe fn set_static_assertion_at_line_224_error_is_pointer_size_must_be_8_bytes_for_64_bit_raw(
         this: *mut Self,
         val: ::std::os::raw::c_uint,
@@ -5958,7 +6012,7 @@ extern "C" {
         buf: *mut ::std::os::raw::c_char,
         n: usize,
         format: *const ::std::os::raw::c_char,
-        args: va_list,
+        args: *mut va_list,
     ) -> ::std::os::raw::c_int;
 }
 extern "C" {
@@ -5966,7 +6020,7 @@ extern "C" {
     pub fn OPENSSL_vasprintf(
         str_: *mut *mut ::std::os::raw::c_char,
         format: *const ::std::os::raw::c_char,
-        args: va_list,
+        args: *mut va_list,
     ) -> ::std::os::raw::c_int;
 }
 extern "C" {
@@ -11672,6 +11726,13 @@ impl cbb_buffer_st {
     }
     #[inline]
     #[allow(unnecessary_transmutes)]
+    /// # Safety
+    ///
+    /// The caller must uphold the pointer-validity and bitfield-bounds
+    /// conditions for this generated accessor: `this` must point to a
+    /// live, correctly initialized bitfield unit (or enclosing struct),
+    /// offsets and widths must stay within the unit, and no concurrent
+    /// mutation may occur for the duration of the call.
     pub unsafe fn can_resize_raw(this: *const Self) -> ::std::os::raw::c_uint {
         unsafe {
             ::std::mem::transmute(
@@ -11683,6 +11744,13 @@ impl cbb_buffer_st {
     }
     #[inline]
     #[allow(unnecessary_transmutes)]
+    /// # Safety
+    ///
+    /// The caller must uphold the pointer-validity and bitfield-bounds
+    /// conditions for this generated accessor: `this` must point to a
+    /// live, correctly initialized bitfield unit (or enclosing struct),
+    /// offsets and widths must stay within the unit, and no concurrent
+    /// mutation may occur for the duration of the call.
     pub unsafe fn set_can_resize_raw(this: *mut Self, val: ::std::os::raw::c_uint) {
         unsafe {
             let val: u32 = ::std::mem::transmute(val);
@@ -11707,6 +11775,13 @@ impl cbb_buffer_st {
     }
     #[inline]
     #[allow(unnecessary_transmutes)]
+    /// # Safety
+    ///
+    /// The caller must uphold the pointer-validity and bitfield-bounds
+    /// conditions for this generated accessor: `this` must point to a
+    /// live, correctly initialized bitfield unit (or enclosing struct),
+    /// offsets and widths must stay within the unit, and no concurrent
+    /// mutation may occur for the duration of the call.
     pub unsafe fn error_raw(this: *const Self) -> ::std::os::raw::c_uint {
         unsafe {
             ::std::mem::transmute(
@@ -11718,6 +11793,13 @@ impl cbb_buffer_st {
     }
     #[inline]
     #[allow(unnecessary_transmutes)]
+    /// # Safety
+    ///
+    /// The caller must uphold the pointer-validity and bitfield-bounds
+    /// conditions for this generated accessor: `this` must point to a
+    /// live, correctly initialized bitfield unit (or enclosing struct),
+    /// offsets and widths must stay within the unit, and no concurrent
+    /// mutation may occur for the duration of the call.
     pub unsafe fn set_error_raw(this: *mut Self, val: ::std::os::raw::c_uint) {
         unsafe {
             let val: u32 = ::std::mem::transmute(val);
@@ -11809,6 +11891,13 @@ impl cbb_child_st {
     }
     #[inline]
     #[allow(unnecessary_transmutes)]
+    /// # Safety
+    ///
+    /// The caller must uphold the pointer-validity and bitfield-bounds
+    /// conditions for this generated accessor: `this` must point to a
+    /// live, correctly initialized bitfield unit (or enclosing struct),
+    /// offsets and widths must stay within the unit, and no concurrent
+    /// mutation may occur for the duration of the call.
     pub unsafe fn pending_is_asn1_raw(this: *const Self) -> ::std::os::raw::c_uint {
         unsafe {
             ::std::mem::transmute(
@@ -11820,6 +11909,13 @@ impl cbb_child_st {
     }
     #[inline]
     #[allow(unnecessary_transmutes)]
+    /// # Safety
+    ///
+    /// The caller must uphold the pointer-validity and bitfield-bounds
+    /// conditions for this generated accessor: `this` must point to a
+    /// live, correctly initialized bitfield unit (or enclosing struct),
+    /// offsets and widths must stay within the unit, and no concurrent
+    /// mutation may occur for the duration of the call.
     pub unsafe fn set_pending_is_asn1_raw(this: *mut Self, val: ::std::os::raw::c_uint) {
         unsafe {
             let val: u32 = ::std::mem::transmute(val);

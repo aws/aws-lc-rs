@@ -1,0 +1,37 @@
+[package]
+name = "aws-lc-sys-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+aws-lc-sys = { path = ".." }
+
+# Prevent duplicate invocations of the "cc" crate (only one_will_link).
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "err_getters"
+path = "fuzz_targets/err_getters.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bio_get_mem_data"
+path = "fuzz_targets/bio_get_mem_data.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "private_seed_roundtrip"
+path = "fuzz_targets/private_seed_roundtrip.rs"
+test = false
+doc = false
+bench = false

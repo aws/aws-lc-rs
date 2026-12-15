@@ -6,7 +6,7 @@
 #![allow(clippy::ref_option)]
 // Clippy can only be run on nightly toolchain
 #![cfg_attr(clippy, feature(custom_inner_attributes))]
-#![cfg_attr(clippy, clippy::msrv = "1.77")]
+#![cfg_attr(clippy, clippy::msrv = "1.71")]
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Debug;
@@ -16,7 +16,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::{env, fmt};
 
-use binding_names::{declares_private_seed, strip_binding_link_prefixes};
+use binding_names::{
+    declares_private_seed, default_impls_with_invalid_zero_fields, fix_va_list_args,
+    strip_binding_link_prefixes,
+};
 use cc_builder::CcBuilder;
 use cmake_builder::CmakeBuilder;
 use system_library::SystemLib;
@@ -83,27 +86,88 @@ mod sys_bindgen;
 mod system_detect;
 mod system_library;
 
+/// Reentrant, process-wide lock serializing environment mutation.
+///
+/// `EnvGuard`s are routinely nested on one thread (e.g. the vector returned
+/// by `cflags_ignore_guards`), so a plain `Mutex` would deadlock. This
+/// counting lock lets the holding thread re-acquire while other threads
+/// block until the outermost guard is dropped. It replaces the previous
+/// unlocked `env::set_var`/`remove_var` mutation in production paths,
+/// which was formally a data race against concurrent readers.
+struct EnvLockState {
+    holder: Option<std::thread::ThreadId>,
+    count: u32,
+}
+
+static ENV_LOCK_STATE: std::sync::Mutex<EnvLockState> = std::sync::Mutex::new(EnvLockState {
+    holder: None,
+    count: 0,
+});
+static ENV_LOCK_CVAR: std::sync::Condvar = std::sync::Condvar::new();
+
+struct EnvLockToken {
+    owner: std::thread::ThreadId,
+}
+
+fn acquire_env_lock() -> EnvLockToken {
+    let owner = std::thread::current().id();
+    let mut state = ENV_LOCK_STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    while state.holder.is_some() && state.holder != Some(owner) {
+        state = ENV_LOCK_CVAR
+            .wait(state)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+    state.holder = Some(owner);
+    state.count = state.count.saturating_add(1);
+    EnvLockToken { owner }
+}
+
+impl Drop for EnvLockToken {
+    fn drop(&mut self) {
+        let mut state = ENV_LOCK_STATE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.holder == Some(self.owner) {
+            state.count = state.count.saturating_sub(1);
+            if state.count == 0 {
+                state.holder = None;
+                ENV_LOCK_CVAR.notify_all();
+            }
+        }
+    }
+}
+
 pub(crate) struct EnvGuard {
     key: String,
     original_value: Option<String>,
+    // Held until after `Drop` restores the original value: fields drop
+    // after `Drop::drop` runs, so restoration happens under the lock.
+    #[allow(dead_code)]
+    _lock: EnvLockToken,
 }
 
 impl EnvGuard {
     fn new<T: AsRef<OsStr>>(key: &str, new_value: T) -> Self {
+        let _lock = acquire_env_lock();
         let original_value = env::var(key).ok();
         env::set_var(key, new_value);
         Self {
             key: key.to_string(),
             original_value,
+            _lock,
         }
     }
 
     fn remove(key: &str) -> Self {
+        let _lock = acquire_env_lock();
         let original_value = env::var(key).ok();
         env::remove_var(key);
         Self {
             key: key.to_string(),
             original_value,
+            _lock,
         }
     }
 }
@@ -161,10 +225,8 @@ pub(crate) fn get_generated_include_path(manifest_dir: &Path) -> PathBuf {
     manifest_dir.join("generated-include")
 }
 
-#[allow(unknown_lints)]
-#[allow(static_mut_refs)]
 pub(crate) fn get_env_includes_path() -> Option<Vec<PathBuf>> {
-    unsafe { SYS_INCLUDES.clone() }
+    unsafe { (*std::ptr::addr_of!(SYS_INCLUDES)).clone() }
 }
 
 #[allow(dead_code)]
@@ -189,7 +251,7 @@ fn cargo_env<N: AsRef<str>>(name: N) -> String {
 fn env_name_for_target<K: AsRef<OsStr>>(env_var: K) -> String {
     let target = target().to_lowercase();
     let target = target.replace('-', "_");
-    format!("{}_{target}", env_var.as_ref().to_str().unwrap())
+    format!("{}_{target}", env_var.as_ref().to_string_lossy())
 }
 
 // "CFLAGS" =>
@@ -230,13 +292,14 @@ where
     V: AsRef<OsStr>,
 {
     let env_var = env_name_for_target(env_var);
+    let _lock = acquire_env_lock();
     #[allow(unused_unsafe)]
     unsafe {
         env::set_var(&env_var, &value);
     }
     emit_warning(format!(
         "Setting {env_var}: {}",
-        value.as_ref().to_str().unwrap()
+        value.as_ref().to_string_lossy()
     ));
 }
 
@@ -245,33 +308,50 @@ where
     K: AsRef<OsStr>,
     V: AsRef<OsStr>,
 {
+    let _lock = acquire_env_lock();
     #[allow(unused_unsafe)]
     unsafe {
         env::set_var(&env_var, &value);
     }
     emit_warning(format!(
         "Setting {}: {}",
-        env_var.as_ref().to_str().unwrap(),
-        value.as_ref().to_str().unwrap()
+        env_var.as_ref().to_string_lossy(),
+        value.as_ref().to_string_lossy()
     ));
 }
 
 fn env_var_to_bool(name: &str) -> Option<bool> {
     if let Some(value) = optional_env(name) {
-        return parse_to_bool(&value);
+        return parse_to_bool_named(name, &value);
     }
     None
 }
 
 pub(crate) fn env_crate_var_to_bool(name: &str) -> Option<bool> {
     if let Some(value) = optional_env_crate_target(name) {
-        return parse_to_bool(&value);
+        return parse_to_bool_named(&crate_env_var_name(name), &value);
     }
     None
 }
 
+#[allow(dead_code)] // exercised directly by unit tests; production callers use the named form
 fn parse_to_bool(env_var_value: &str) -> Option<bool> {
-    let env_var_value = env_var_value.to_lowercase();
+    parse_to_bool_named("<boolean env var>", env_var_value)
+}
+
+/// Like [`parse_to_bool`], but names the variable in the failure message.
+///
+/// All values previously accepted keep their meaning (any digit-leading
+/// value is true, `n*`/`f*` are false, `y*`/`t*`/`on*` are true); empty or
+/// whitespace-only values mean "unset". A set-but-unparseable value now
+/// fails the build instead of silently becoming unset/false downstream
+/// (`unwrap_or(false)` at the call sites), which previously turned typos
+/// such as `AWS_LC_SYS_USE_SYSTEM=flase` into surprising behavior.
+fn parse_to_bool_named(name: &str, env_var_value: &str) -> Option<bool> {
+    let env_var_value = env_var_value.trim().to_lowercase();
+    if env_var_value.is_empty() {
+        return None;
+    }
     if env_var_value.starts_with('0')
         || env_var_value.starts_with('n')
         || env_var_value.starts_with("off")
@@ -288,7 +368,11 @@ fn parse_to_bool(env_var_value: &str) -> Option<bool> {
         emit_warning(format!("Value: {env_var_value} is true."));
         return Some(true);
     }
-    None
+    panic!(
+        "Invalid boolean value for {name}: {env_var_value:?}. \
+         Expected one of 0/1, true/false, yes/no, on/off, y/n, t/f \
+         (case-insensitive), or leave the variable unset."
+    );
 }
 
 impl Default for OutputLibType {
@@ -472,16 +556,24 @@ fn execute_command(executable: &OsStr, args: &[&OsStr]) -> CommandResult {
         command.env("LD_LIBRARY_PATH", ld_library_path);
     }
     match command.output() {
-        Ok(mut result) => {
+        Ok(result) => {
             let exit_code = result.status.code();
-            result.stderr.truncate(MAX_CMD_OUTPUT_SIZE);
-            let stderr = String::from_utf8(result.stderr)
-                .unwrap_or_default()
-                .into_boxed_str();
-            result.stdout.truncate(MAX_CMD_OUTPUT_SIZE);
-            let stdout = String::from_utf8(result.stdout)
-                .unwrap_or_default()
-                .into_boxed_str();
+            // Lossy conversion: non-UTF8 diagnostics must survive (as
+            // replacement characters) instead of being silently emptied
+            // exactly when a failure is hardest to debug. Truncation is
+            // marked so callers do not mistake a prefix for full output.
+            let truncate_lossy = |bytes: &[u8]| -> Box<str> {
+                if bytes.len() > MAX_CMD_OUTPUT_SIZE {
+                    let mut text =
+                        String::from_utf8_lossy(&bytes[..MAX_CMD_OUTPUT_SIZE]).into_owned();
+                    text.push_str("\n...[output truncated]");
+                    text.into_boxed_str()
+                } else {
+                    String::from_utf8_lossy(bytes).into_owned().into_boxed_str()
+                }
+            };
+            let stderr = truncate_lossy(&result.stderr);
+            let stdout = truncate_lossy(&result.stdout);
             CommandResult {
                 stderr,
                 stdout,
@@ -502,6 +594,45 @@ fn execute_command(executable: &OsStr, args: &[&OsStr]) -> CommandResult {
     }
 }
 
+/// Fails the build if generated bindings contain a manual `Default` impl
+/// that zeroes a struct with fields whose zero bit pattern is invalid
+/// (`bool`, bare function pointers). See
+/// `binding_names::default_impls_with_invalid_zero_fields`.
+fn assert_generated_defaults_valid(bindings: &str) {
+    let invalid = default_impls_with_invalid_zero_fields(bindings);
+    assert!(
+        invalid.is_empty(),
+        "generated bindings contain manual Default impls over structs with \
+         invalid zero representations: {}",
+        invalid.join(", ")
+    );
+}
+
+/// Validates the shipped pregenerated bindings selected for this build
+/// with the same manual-`Default` check applied to freshly generated
+/// bindings, so regenerating (or hand-editing) the pregenerated files
+/// cannot silently reintroduce invalid zeroed structs.
+fn validate_pregenerated_bindings_defaults() {
+    let file = manifest_dir()
+        .join("src")
+        .join(format!("{}.rs", target_platform_prefix("crypto")));
+    let Ok(content) = std::fs::read_to_string(&file) else {
+        emit_warning(format!(
+            "Could not read pregenerated bindings {} to validate manual Default impls; skipping.",
+            file.display()
+        ));
+        return;
+    };
+    let invalid = default_impls_with_invalid_zero_fields(&content);
+    assert!(
+        invalid.is_empty(),
+        "pregenerated bindings {} contain manual Default impls over structs with \
+         invalid zero representations: {}",
+        file.display(),
+        invalid.join(", ")
+    );
+}
+
 #[cfg(any(feature = "bindgen", feature = "fips"))]
 fn generate_bindings(manifest_dir: &Path, prefix: &Option<String>, bindings_path: &PathBuf) {
     let options = BindingOptions {
@@ -511,6 +642,8 @@ fn generate_bindings(manifest_dir: &Path, prefix: &Option<String>, bindings_path
     };
 
     let bindings = sys_bindgen::generate_bindings(manifest_dir, &options).to_string();
+    let bindings = fix_va_list_args(&bindings, &effective_target());
+    assert_generated_defaults_valid(&bindings);
     std::fs::write(bindings_path, strip_binding_link_prefixes(&bindings))
         .expect("written bindings");
 }
@@ -526,6 +659,8 @@ fn generate_src_bindings(manifest_dir: &Path, prefix: &Option<String>, src_bindi
         },
     )
     .to_string();
+    let bindings = fix_va_list_args(&bindings, &effective_target());
+    assert_generated_defaults_valid(&bindings);
     std::fs::write(src_bindings_path, strip_binding_link_prefixes(&bindings))
         .expect("write bindings");
 }
@@ -670,11 +805,10 @@ pub(crate) fn crate_env_var_name(name: &str) -> String {
 }
 
 fn effective_target() -> String {
-    #[allow(unknown_lints)]
-    #[allow(static_mut_refs)]
     unsafe {
-        if !SYS_EFFECTIVE_TARGET.is_empty() {
-            return SYS_EFFECTIVE_TARGET.clone();
+        let override_target = (*std::ptr::addr_of!(SYS_EFFECTIVE_TARGET)).clone();
+        if !override_target.is_empty() {
+            return override_target;
         }
     }
     let target = target();
@@ -796,7 +930,7 @@ fn to_short_path(path: &Path) -> PathBuf {
 }
 
 fn current_dir() -> PathBuf {
-    std::env::current_dir().unwrap()
+    std::env::current_dir().expect("failed to determine current directory")
 }
 
 fn get_builder(prefix: &Option<String>, manifest_dir: &Path, out_dir: &Path) -> Box<dyn Builder> {
@@ -827,11 +961,19 @@ fn get_builder(prefix: &Option<String>, manifest_dir: &Path, out_dir: &Path) -> 
         ));
     }
 
-    // No explicit SYSTEM_DIR. Unless the user opted out with USE_SYSTEM=0, try
-    // to auto-detect a usable system AWS-LC. Detection is non-fatal: an
-    // unsuitable (or absent) install falls through to the source build, unless
-    // USE_SYSTEM=1 demands one.
-    if use_system() != Some(false) {
+    // No explicit SYSTEM_DIR. Auto-detection is opt-in: it runs only when
+    // USE_SYSTEM=1 explicitly asks for a system install, or when the user
+    // has pointed at one via OPENSSL_DIR / OPENSSL_INCLUDE_DIR /
+    // OPENSSL_LIB_DIR (the openssl-sys convention, where those variables
+    // are an explicit statement of intent). A merely-present distro
+    // AWS-LC discovered via pkg-config must not silently replace the
+    // bundled, pinned sources. USE_SYSTEM=0 disables detection entirely;
+    // unset USE_SYSTEM with no OPENSSL_* pointer builds from source.
+    let openssl_env_points_somewhere = optional_env_target("OPENSSL_DIR").is_some()
+        || optional_env_target("OPENSSL_INCLUDE_DIR").is_some()
+        || optional_env_target("OPENSSL_LIB_DIR").is_some();
+    let detection_requested = use_system() == Some(true) || openssl_env_points_somewhere;
+    if use_system() != Some(false) && detection_requested {
         if let Some(system_lib) = system_detect::detect_system_awslc(manifest_dir) {
             // Mirror the explicit path's global state so is_bindgen_required()
             // and the other get_system_dir_path() consumers agree we are
@@ -875,6 +1017,20 @@ fn get_builder(prefix: &Option<String>, manifest_dir: &Path, out_dir: &Path) -> 
         ))
     };
 
+    // A sanitizer requires the CMake builder (the cc builder has no
+    // sanitizer configuration). Previously an explicit
+    // `<crate>_CMAKE_BUILDER=0` silently overrode this and dropped the
+    // requested sanitizer; fail loudly on the conflict instead.
+    assert!(
+        !(sanitizer().is_some() && is_cmake_builder() == Some(false)),
+        "{} is set but {}=0 forces the cc builder, which cannot honor a sanitizer. \
+         Unset {} (or set {}=1) to build with {}.",
+        crate_env_var_name("SANITIZER"),
+        crate_env_var_name("CMAKE_BUILDER"),
+        crate_env_var_name("CMAKE_BUILDER"),
+        crate_env_var_name("CMAKE_BUILDER"),
+        crate_env_var_name("SANITIZER"),
+    );
     if let Some(val) = is_cmake_builder() {
         let builder: Box<dyn Builder> = if val {
             cmake_builder_builder()
@@ -915,9 +1071,12 @@ impl CStdRequested {
     fn from_env() -> Self {
         if let Some(val) = optional_env_crate_target("C_STD") {
             let cstd = match val.as_str() {
-                "99" => CStdRequested::C99,
-                "11" => CStdRequested::C11,
-                _ => CStdRequested::None,
+                "99" | "c99" => CStdRequested::C99,
+                "11" | "c11" => CStdRequested::C11,
+                other => panic!(
+                    "Invalid {} value: {other:?}. Expected \"99\"/\"c99\", \"11\"/\"c11\", or unset.",
+                    crate_env_var_name("C_STD")
+                ),
             };
             emit_warning(format!("SYS_C_STD environment variable set: {cstd:?}"));
             return cstd;
@@ -1021,12 +1180,26 @@ fn initialize() {
                     PREGENERATED = true;
                 }
             }
-        } else if !is_fips_crate() {
+        } else if !is_fips_crate() && universal_bindings_supported(&effective_target()) {
             emit_rustc_cfg("universal");
             unsafe {
                 PREGENERATED = true;
             }
+        } else if !is_all_bindings() && !is_fips_crate() {
+            // Universal bindings would be ABI-wrong on this target (see
+            // `universal_bindings_supported`); leave PREGENERATED unset so
+            // `is_bindgen_required()` falls back to bindgen instead of
+            // silently using the wrong-ABI bindings.
+            emit_warning(format!(
+                "Pregenerated universal bindings are not ABI-correct for target {}; \
+                 falling back to bindgen.",
+                effective_target()
+            ));
         }
+    }
+
+    if has_pregenerated() {
+        validate_pregenerated_bindings_defaults();
     }
 }
 
@@ -1070,6 +1243,21 @@ fn no_asm_allowed(opt_level: &str) -> bool {
     matches!(opt_level, "0" | "s" | "z")
 }
 
+/// Whether the pregenerated "universal" bindings are ABI-correct for
+/// `target_triple`. They were generated on a 64-bit LP64 target and hardcode
+/// word-sized types such as `BN_ULONG = u64` (vs `u32` on 32-bit targets)
+/// and `c_ulong` returns. On 32-bit or LLP64 (Windows) targets every
+/// `BN_*_word` signature would be ABI-wrong, so callers must fall back to
+/// bindgen there instead of emitting `cfg(universal)`.
+fn universal_bindings_supported(target_triple: &str) -> bool {
+    let mut parts = target_triple.split('-');
+    let arch = parts.next().unwrap_or("");
+    let os = parts.nth(1).unwrap_or("");
+    let is_64bit = arch.ends_with("64") || arch.starts_with("riscv64") || arch == "s390x";
+    // Windows is LLP64 (`long` is 32-bit); universal bindings assume LP64.
+    is_64bit && os != "windows"
+}
+
 pub(crate) fn is_small() -> bool {
     // An explicit setting takes precedence over opt-level detection.
     if let Some(explicit) = unsafe { SYS_SMALL } {
@@ -1084,9 +1272,8 @@ pub(crate) fn is_small() -> bool {
     matches!(cargo_env("OPT_LEVEL").as_str(), "z" | "s")
 }
 
-#[allow(static_mut_refs)]
 fn sanitizer() -> Option<String> {
-    unsafe { SYS_SANITIZER.clone() }
+    unsafe { (*std::ptr::addr_of!(SYS_SANITIZER)).clone() }
 }
 
 fn is_cmake_builder() -> Option<bool> {
@@ -1125,9 +1312,8 @@ fn disable_jitter_entropy() -> Option<bool> {
     unsafe { SYS_NO_JITTER_ENTROPY }
 }
 
-#[allow(static_mut_refs)]
 pub(crate) fn get_system_dir_path() -> Option<PathBuf> {
-    unsafe { SYS_SYSTEM_DIR.clone() }
+    unsafe { (*std::ptr::addr_of!(SYS_SYSTEM_DIR)).clone() }
 }
 
 /// Records an auto-detected install prefix as if it had been supplied via
@@ -1142,16 +1328,18 @@ fn set_system_dir(install_dir: PathBuf) {
 }
 
 /// The tri-state `<crate>_USE_SYSTEM` control:
-/// - `None` (unset): detect, adopt a valid system AWS-LC if found, else source.
+/// - `None` (unset): build from source, unless `OPENSSL_DIR` /
+///   `OPENSSL_INCLUDE_DIR` / `OPENSSL_LIB_DIR` explicitly points at an
+///   install, in which case detection runs (but remains best-effort).
 /// - `Some(false)`: skip detection entirely; build from source.
-/// - `Some(true)`: require a system install; hard-fail if none is found.
+/// - `Some(true)`: detect and require a system install; hard-fail if none
+///   is found.
 fn use_system() -> Option<bool> {
     unsafe { SYS_USE_SYSTEM }
 }
 
-#[allow(static_mut_refs)]
 pub(crate) fn get_system_bindings_path() -> Option<PathBuf> {
-    unsafe { SYS_SYSTEM_BINDINGS.clone() }
+    unsafe { (*std::ptr::addr_of!(SYS_SYSTEM_BINDINGS)).clone() }
 }
 
 pub(crate) fn get_system_skip_version_check() -> bool {
@@ -1197,8 +1385,12 @@ fn probe_apple_core_services() -> bool {
     let _ = std::fs::create_dir_all(&src_dir);
     let source_file = src_dir.join("apple_core_services_check.c");
     if std::fs::write(&source_file, "#include <CoreServices/CoreServices.h>\n").is_err() {
-        emit_warning("Failed to write CoreServices probe file; assuming available.");
-        return true;
+        // A probe that could not run must not assume the header exists:
+        // jitterentropy without its required header would fail to compile
+        // much less clearly later. Disabling jitterentropy is the safe
+        // fallback (other entropy sources remain).
+        emit_warning("Failed to write CoreServices probe file; assuming unavailable.");
+        return false;
     }
 
     let mut cc_build = cc::Build::default();
@@ -1317,11 +1509,16 @@ fn has_pregenerated() -> bool {
 }
 
 fn test_nasm_command() -> bool {
-    let status = execute_command("nasm".as_ref(), &["-version".as_ref()]).status;
-    if !status {
-        emit_warning("NASM command not found or failed to execute.");
-    }
-    status
+    // Memoized: `use_prebuilt_nasm` calls this on every check, and the
+    // `nasm -version` subprocess must not be re-executed each time.
+    static NASM_AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *NASM_AVAILABLE.get_or_init(|| {
+        let status = execute_command("nasm".as_ref(), &["-version".as_ref()]).status;
+        if !status {
+            emit_warning("NASM command not found or failed to execute.");
+        }
+        status
+    })
 }
 
 fn find_clang_cl() -> Option<OsString> {
@@ -1433,7 +1630,8 @@ fn manifest_dir() -> PathBuf {
             return dir;
         }
     }
-    let manifest_dir = dunce::canonicalize(current_dir()).unwrap();
+    let manifest_dir = dunce::canonicalize(current_dir())
+        .expect("failed to canonicalize current directory for CARGO_MANIFEST_DIR");
     #[cfg(windows)]
     let manifest_dir = to_short_path(&manifest_dir);
     manifest_dir
@@ -1500,10 +1698,8 @@ fn main() {
                 .join("src")
                 .join(format!("{}.rs", target_platform_prefix("crypto")));
             if is_external_bindgen_requested().unwrap_or(false) {
-                assert!(
-                    !is_pregenerating_bindings(),
-                    "Pregenerated bindings not supported using external bindgen.",
-                );
+                // External bindgen can pregenerate the src bindings too;
+                // previously an always-firing assert made this dead code.
                 invoke_external_bindgen(&manifest_dir, &prefix, &src_bindings_path).unwrap();
             } else {
                 generate_src_bindings(&manifest_dir, &prefix, &src_bindings_path);
@@ -1600,7 +1796,27 @@ pub(crate) fn emit_source_build_metadata(manifest_dir: &Path, build_prefix: &Opt
         println!("cargo:libssl={}", OutputLib::Ssl.libname(build_prefix));
     }
 
-    println!("cargo:rerun-if-changed=aws-lc/");
+    // Watch only the trees that can affect the compiled library. Watching
+    // all of `aws-lc/` made any change -- including unrelated files such as
+    // LICENSE or docs -- rerun the build script, and the `cc` builder then
+    // recompiled every translation unit. Keep this list in sync with
+    // `CcBuilder::input_roots`, plus the additional inputs only the CMake
+    // builder reads (its CMakeLists modules, libssl, FIPS tools).
+    for path in [
+        "aws-lc/crypto",
+        "aws-lc/include",
+        "aws-lc/third_party",
+        "aws-lc/tests/compiler_features_tests",
+        "aws-lc/CMakeLists.txt",
+        "aws-lc/cmake",
+        "aws-lc/ssl",
+        "aws-lc/provider",
+        "aws-lc/util/fipstools",
+        "generated-include",
+        "include",
+    ] {
+        println!("cargo:rerun-if-changed={path}");
+    }
 }
 
 /// System libraries that AWS-LC itself requires, beyond its own artifacts.
@@ -1676,16 +1892,56 @@ pub(crate) fn emit_source_library_metadata(
 
 /// Merge a nested include directory, keeping the header from the first include path.
 fn copy_include_dir(source: &Path, target: &Path) -> std::io::Result<()> {
+    copy_include_dir_inner(source, target, &mut Vec::new())
+}
+
+fn copy_include_dir_inner(
+    source: &Path,
+    target: &Path,
+    ancestors: &mut Vec<PathBuf>,
+) -> std::io::Result<()> {
+    // Installed include trees can contain symlinks to both headers and
+    // directories; follow them, but refuse ancestor cycles instead of
+    // recursing until the stack overflows.
+    let canonical = source.canonicalize()?;
+    if ancestors.contains(&canonical) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "include directory cycle detected at {} (via {})",
+                source.display(),
+                ancestors
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(" -> ")
+            ),
+        ));
+    }
+    ancestors.push(canonical);
+    let result = copy_include_dir_contents(source, target, ancestors);
+    ancestors.pop();
+    result
+}
+
+fn copy_include_dir_contents(
+    source: &Path,
+    target: &Path,
+    ancestors: &mut Vec<PathBuf>,
+) -> std::io::Result<()> {
     std::fs::create_dir_all(target)?;
     for entry in std::fs::read_dir(source)? {
         let entry = entry?;
         let source = entry.path();
         let target = target.join(entry.file_name());
-        // Installed include trees can contain symlinks to both headers and directories.
         if std::fs::metadata(&source)?.is_dir() {
-            copy_include_dir(&source, &target)?;
+            copy_include_dir_inner(&source, &target, ancestors)?;
         } else if !target.try_exists()? {
-            std::fs::copy(source, target)?;
+            // Hardlink when possible (headers are read-only inputs);
+            // fall back to a copy across filesystems.
+            if std::fs::hard_link(&source, &target).is_err() {
+                std::fs::copy(&source, &target)?;
+            }
         }
     }
     Ok(())
@@ -1703,22 +1959,39 @@ fn setup_include_paths(out_dir: &Path, manifest_dir: &Path) -> PathBuf {
     }
 
     let include_dir = out_dir.join("include");
-    std::fs::create_dir_all(&include_dir).unwrap();
+    std::fs::create_dir_all(&include_dir)
+        .unwrap_or_else(|e| panic!("Failed to create {}: {e}", include_dir.display()));
 
-    // iterate over all the include paths and copy them into the final output
+    // iterate over all the include paths and copy them into the final output.
+    // Read errors are loud failures, not silently dropped entries: a
+    // missing header surfaces here with its path instead of as a cryptic
+    // C compile error later.
     for path in include_paths {
-        for child in std::fs::read_dir(path).into_iter().flatten().flatten() {
+        let entries = std::fs::read_dir(&path)
+            .unwrap_or_else(|e| panic!("Failed to read include dir {}: {e}", path.display()));
+        for child in entries {
+            let child =
+                child.unwrap_or_else(|e| panic!("Failed to read entry in {}: {e}", path.display()));
             if child.path().is_file() {
-                copy_writable(
-                    &child.path(),
-                    &include_dir.join(child.path().file_name().unwrap()),
-                )
-                .expect("Failed to copy include file during build setup");
+                copy_writable(&child.path(), &include_dir.join(child.file_name())).unwrap_or_else(
+                    |e| {
+                        panic!(
+                            "Failed to copy include file {}: {e}",
+                            child.path().display()
+                        )
+                    },
+                );
                 continue;
             }
 
-            copy_include_dir(&child.path(), &include_dir.join(child.file_name()))
-                .expect("Failed to copy include directory during build setup");
+            copy_include_dir(&child.path(), &include_dir.join(child.file_name())).unwrap_or_else(
+                |e| {
+                    panic!(
+                        "Failed to copy include directory {}: {e}",
+                        child.path().display()
+                    )
+                },
+            );
         }
     }
 
@@ -1766,29 +2039,48 @@ fn verify_bindgen() -> Result<(), String> {
         }
         return Err("External bindgen command failed.".to_string());
     }
-    let mut major_version: u32 = 0;
-    let mut minor_version: u32 = 0;
-    let mut patch_version: u32 = 0;
-    let bindgen_version = result.stdout.split(' ').nth(1);
-    if let Some(version) = bindgen_version {
-        let version_parts: Vec<&str> = version.trim().split('.').collect();
-        if version_parts.len() == 3 {
-            major_version = version_parts[0].parse::<u32>().unwrap_or(0);
-            minor_version = version_parts[1].parse::<u32>().unwrap_or(0);
-            patch_version = version_parts[2].parse::<u32>().unwrap_or(0);
-        }
-    }
-    // We currently expect to support all bindgen versions >= 0.69.5
-    if major_version == 0 && (minor_version < 69 || (minor_version == 69 && patch_version < 5)) {
-        eprintln!(
-            "bindgen-cli was used. Detected version was: \
-            {major_version}.{minor_version}.{patch_version} \n\
-        Consider upgrading : \
-        `cargo install --force --locked bindgen-cli`\
-        \n\
-        See our User Guide for more information about bindgen:\
-        https://aws.github.io/aws-lc-rs/index.html"
-        );
+    // Parse the first `X.Y.Z` token in `bindgen --version` output
+    // strictly: an unparseable version must not silently become 0.0.0
+    // (previous behavior) and pass as merely "too old".
+    let version_token = result
+        .stdout
+        .split_whitespace()
+        .find(|token| {
+            let parts: Vec<&str> = token
+                .trim_end_matches(|c: char| !c.is_ascii_digit() && c != '.')
+                .split('.')
+                .collect();
+            parts.len() == 3 && parts.iter().all(|p| p.parse::<u32>().is_ok())
+        })
+        .ok_or_else(|| {
+            format!(
+                "Could not parse a version (expected X.Y.Z) from `bindgen --version` output: {:?}",
+                result.stdout
+            )
+        })?;
+    let version_parts: Vec<u32> = version_token
+        .trim_end_matches(|c: char| !c.is_ascii_digit() && c != '.')
+        .split('.')
+        .map(|p| p.parse::<u32>().expect("version token pre-validated"))
+        .collect();
+    let (major_version, minor_version, patch_version) =
+        (version_parts[0], version_parts[1], version_parts[2]);
+    // We currently expect to support all bindgen versions >= 0.69.5.
+    // Older versions now fail closed instead of only printing a note;
+    // set AWS_LC_SYS_ALLOW_OLD_BINDGEN=1 to keep the previous behavior.
+    let allow_old = env_crate_var_to_bool("ALLOW_OLD_BINDGEN").unwrap_or(false);
+    if major_version == 0
+        && (minor_version < 69 || (minor_version == 69 && patch_version < 5))
+        && !allow_old
+    {
+        return Err(format!(
+            "bindgen-cli version {major_version}.{minor_version}.{patch_version} is too old \
+             (requires >= 0.69.5). Consider upgrading: \
+             `cargo install --force --locked bindgen-cli`. \
+             See https://aws.github.io/aws-lc-rs/index.html . \
+             To proceed anyway, set {}=1.",
+            crate_env_var_name("ALLOW_OLD_BINDGEN")
+        ));
     }
     Ok(())
 }
@@ -1800,7 +2092,6 @@ const PRELUDE: &str = r"
     clippy::cast_possible_wrap,
     clippy::default_trait_access,
     clippy::doc_markdown,
-    clippy::missing_safety_doc,
     clippy::must_use_candidate,
     clippy::possible_missing_else,
     clippy::ptr_as_ptr,
@@ -1812,7 +2103,6 @@ const PRELUDE: &str = r"
     clippy::used_underscore_binding,
     clippy::useless_transmute,
     dead_code,
-    improper_ctypes,
     non_camel_case_types,
     non_snake_case,
     non_upper_case_globals,
@@ -1867,6 +2157,7 @@ fn invoke_external_bindgen(
     // If `bindgen-cli` makes backwards incompatible changes, we will update the parameters below
     // to conform with the most recent release. We will guide consumers to likewise use the
     // latest version of bindgen-cli.
+    let output_path = gen_bindings_path.to_string_lossy().into_owned();
     bindgen_params.extend(vec![
         "--allowlist-file",
         r".*(/|\\)openssl((/|\\)[^/\\]+)+\.h",
@@ -1885,9 +2176,9 @@ fn invoke_external_bindgen(
         "functions,types,vars,methods,constructors,destructors",
         header.as_str(),
         "--rust-target",
-        r"1.70",
+        r"1.71",
         "--output",
-        gen_bindings_path.to_str().unwrap(),
+        output_path.as_str(),
         "--formatter",
         r"rustfmt",
     ]);
@@ -1916,6 +2207,8 @@ fn invoke_external_bindgen(
     }
     let bindings = std::fs::read_to_string(gen_bindings_path)
         .map_err(|err| format!("Unable to read generated bindings: {err}"))?;
+    let bindings = fix_va_list_args(&bindings, &effective_target());
+    assert_generated_defaults_valid(&bindings);
     std::fs::write(gen_bindings_path, strip_binding_link_prefixes(&bindings))
         .map_err(|err| format!("Unable to write normalized bindings: {err}"))?;
     Ok(())
@@ -1973,6 +2266,29 @@ const COPYRIGHT: &str = r"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn universal_bindings_require_64bit_lp64_targets() {
+        for target in [
+            "x86_64-unknown-linux-gnu",
+            "x86_64-unknown-linux-musl",
+            "aarch64-apple-darwin",
+            "aarch64-linux-android",
+            "riscv64gc-unknown-linux-gnu",
+        ] {
+            assert!(universal_bindings_supported(target), "{target}");
+        }
+        for target in [
+            "i686-unknown-linux-gnu",
+            "i686-pc-windows-msvc",
+            "x86_64-pc-windows-msvc", // LLP64
+            "x86_64-pc-windows-gnu",  // LLP64
+            "armv7-unknown-linux-gnueabihf",
+            "wasm32-unknown-unknown",
+        ] {
+            assert!(!universal_bindings_supported(target), "{target}");
+        }
+    }
 
     #[test]
     fn no_asm_is_allowed_only_for_unoptimized_or_size_optimized_builds() {
@@ -2123,10 +2439,23 @@ mod tests {
 
     #[test]
     fn test_parse_to_bool_none_values() {
+        // Empty/whitespace values mean "unset" (e.g. `VAR=` in a shell).
         assert_eq!(parse_to_bool(""), None);
-        assert_eq!(parse_to_bool("invalid"), None);
-        assert_eq!(parse_to_bool("maybe"), None);
         assert_eq!(parse_to_bool("   "), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "Invalid boolean value")]
+    fn test_parse_to_bool_rejects_garbage() {
+        // A set-but-unparseable value must fail closed, not silently
+        // become unset/false at `unwrap_or(false)` call sites.
+        let _ = parse_to_bool("maybe");
+    }
+
+    #[test]
+    #[should_panic(expected = "Invalid boolean value")]
+    fn test_parse_to_bool_rejects_invalid() {
+        let _ = parse_to_bool("invalid");
     }
 
     // -------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 [package]
 name = "aws-lc-sys"
-description = "AWS-LC is a general-purpose cryptographic library maintained by the AWS Cryptography team for AWS and their customers. It іs based on code from the Google BoringSSL project and the OpenSSL project."
+description = "AWS-LC is a general-purpose cryptographic library maintained by the AWS Cryptography team for AWS and their customers. It is based on code from the Google BoringSSL project and the OpenSSL project."
 version = "0.48.0"
 links = "aws_lc_0_48_0"
 authors = ["AWS-LC"]
@@ -87,3 +87,8 @@ pkg-config = { workspace = true }
 
 [package.metadata.aws-lc-sys]
 commit-hash = "aadfbaa4c5d9ca44715cba9848157354c56c21bb"
+
+# Used by the builder unit tests (builder/*_tests.rs, also exercised via the
+# workspace builder-test crate) and available to integration tests.
+[dev-dependencies]
+tempfile.workspace = true
