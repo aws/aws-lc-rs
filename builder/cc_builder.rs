@@ -28,7 +28,9 @@ use crate::{
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::env;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 #[non_exhaustive]
 #[derive(PartialEq, Eq)]
@@ -92,6 +94,33 @@ fn identify_sources() -> Vec<&'static str> {
     }
 
     source_files
+}
+
+/// Whether optimized `cc` builds should define `NDEBUG`, mirroring CMake's
+/// Release and RelWithDebInfo profiles. Cargo's dev profile uses
+/// `OPT_LEVEL=0`, which keeps assertions enabled like a CMake Debug build.
+fn should_define_ndebug(opt_level: &str) -> bool {
+    opt_level != "0"
+}
+
+/// Newest modification time of any file under `roots` (recursively).
+/// Unreadable entries are skipped rather than failing the check.
+fn newest_mtime_under(roots: &[PathBuf]) -> Option<SystemTime> {
+    let mut newest: Option<SystemTime> = None;
+    let mut stack: Vec<PathBuf> = roots.to_vec();
+    while let Some(path) = stack.pop() {
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if metadata.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&path) {
+                stack.extend(entries.flatten().map(|entry| entry.path()));
+            }
+        } else if let Ok(mtime) = metadata.modified() {
+            newest = Some(newest.map_or(mtime, |current: SystemTime| current.max(mtime)));
+        }
+    }
+    newest
 }
 
 #[allow(clippy::upper_case_acronyms)]
@@ -391,6 +420,14 @@ impl CcBuilder {
             for option in Self::small_c_build_options() {
                 option.apply_cc(&mut cc_build);
             }
+        }
+
+        // Match the CMake Release/RelWithDebInfo profile, which defines
+        // NDEBUG: without it, `assert()` and `AWSLC_ASSERT` checks stay
+        // compiled into optimized `cc` builds. `opt-level=0` (Cargo's dev
+        // profile) intentionally keeps assertions, like a CMake Debug build.
+        if should_define_ndebug(&cargo_env("OPT_LEVEL")) {
+            cc_build.define("NDEBUG", "1");
         }
 
         // Add --noexecstack flag for assembly files to prevent executable stacks
@@ -717,7 +754,19 @@ impl CcBuilder {
             }
         }
         self.compiler_features.set(compiler_features);
-        let s2n_bignum_object_files = s2n_bignum_builder.compile_intermediates();
+        // The s2n-bignum and NASM sub-builds are independent; overlap them
+        // instead of running one after the other. Jitterentropy stays
+        // sequential after both: its CFLAGS guards mutate the process
+        // environment, which must not race the other sub-builds' compiler
+        // lookups.
+        let (s2n_bignum_object_files, nasm_object_files) = std::thread::scope(|scope| {
+            let s2n_handle = scope.spawn(|| s2n_bignum_builder.compile_intermediates());
+            let nasm_object_files = nasm_builder.compile_intermediates();
+            let s2n_bignum_object_files = s2n_handle
+                .join()
+                .expect("s2n-bignum compilation thread panicked");
+            (s2n_bignum_object_files, nasm_object_files)
+        });
         for object in s2n_bignum_object_files {
             cc_build.object(object);
         }
@@ -729,23 +778,135 @@ impl CcBuilder {
                 cc_build.object(object);
             }
         }
-        let nasm_object_files = nasm_builder.compile_intermediates();
         for object in nasm_object_files {
             cc_build.object(object);
         }
     }
 
+    /// Files and directories whose contents can affect the `cc` build.
+    /// Must stay in sync with the `cargo:rerun-if-changed` list emitted by
+    /// `emit_source_build_metadata` and the include paths in `add_includes`.
+    fn input_roots(&self) -> Vec<PathBuf> {
+        [
+            "aws-lc/crypto",
+            "aws-lc/include",
+            "aws-lc/third_party",
+            "aws-lc/tests/compiler_features_tests",
+            "generated-include",
+            "include",
+        ]
+        .iter()
+        .map(|path| self.manifest_dir.join(path))
+        .collect()
+    }
+
+    fn stamp_path(&self) -> PathBuf {
+        self.out_dir.join(".aws-lc-sys-cc-build-stamp")
+    }
+
+    /// Hash of every input that changes the compiled archive but is not
+    /// captured by input file mtimes: profile, feature-derived defines,
+    /// compiler/flag environment, and the builder-logic version.
+    fn build_stamp(&self, lib_name: &str) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        lib_name.hash(&mut hasher);
+        self.build_prefix.hash(&mut hasher);
+        for var in ["OPT_LEVEL", "DEBUG", "PROFILE", "TARGET", "HOST"] {
+            env::var(var).ok().hash(&mut hasher);
+        }
+        is_small().hash(&mut hasher);
+        is_no_asm().hash(&mut hasher);
+        format!("{:?}", requested_c_std()).hash(&mut hasher);
+        should_build_jitter_entropy().hash(&mut hasher);
+        is_link_whole_archive().hash(&mut hasher);
+        // Every compiler/flag variable `cc` might consult, including
+        // target-suffixed spellings, without enumerating them here.
+        let mut relevant: Vec<(String, String)> = env::vars()
+            .filter(|(key, _)| {
+                let key = key.as_str();
+                key.starts_with("CC")
+                    || key.starts_with("CXX")
+                    || key.starts_with("CFLAGS")
+                    || key.starts_with("CPPFLAGS")
+                    || key.starts_with("AR")
+                    || key.starts_with("AWS_LC_SYS_")
+            })
+            .collect();
+        relevant.sort();
+        relevant.hash(&mut hasher);
+        // Builder-logic version: bump whenever a change to this file ALTERS
+        // the compiled archive (flags, defines, file lists, ...). Comment
+        // or refactoring-only changes must not invalidate the stamp, or
+        // every builder edit would force a full libcrypto rebuild. (An
+        // explicit version is used instead of the build-script binary's
+        // mtime for exactly that reason.)
+        const BUILD_STAMP_LOGIC_VERSION: u64 = 1;
+        BUILD_STAMP_LOGIC_VERSION.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Whether the archive from a previous build-script run can be reused:
+    /// it exists, was written by a build with identical stamp inputs, and
+    /// no input file is newer than it. `cc` itself recompiles every file
+    /// it is handed on each script run, so without this check any rerun
+    /// (e.g. after touching an unrelated file under `aws-lc/`) costs a
+    /// full libcrypto recompile.
+    fn archive_is_fresh(&self, lib_name: &str) -> bool {
+        if self.output_lib_type != OutputLibType::Static {
+            return false;
+        }
+        let archive_name = crate::OutputLib::Crypto.libname(&self.build_prefix);
+        let archive_path = self
+            .out_dir
+            .join(self.output_lib_type.library_filename(&archive_name));
+        let Ok(archive_metadata) = std::fs::metadata(&archive_path) else {
+            return false;
+        };
+        let Ok(stored_stamp) = std::fs::read_to_string(self.stamp_path()) else {
+            return false;
+        };
+        if stored_stamp.trim() != self.build_stamp(lib_name).to_string() {
+            return false;
+        }
+        let Ok(archive_mtime) = archive_metadata.modified() else {
+            return false;
+        };
+        match newest_mtime_under(&self.input_roots()) {
+            Some(newest) => newest <= archive_mtime,
+            None => true,
+        }
+    }
+
     fn build_library(&self, sources: &[&'static str]) {
-        let mut cc_build = self.prepare_builder();
-        self.run_compiler_checks(&mut cc_build);
-
-        self.add_all_files(sources, &mut cc_build);
-
         let lib_name = if let Some(prefix) = &self.build_prefix {
             format!("{}_crypto", prefix.as_str())
         } else {
             "crypto".to_string()
         };
+
+        // Emit `cc`'s env `rerun-if-env-changed` directives even on the
+        // fresh-archive path: they are what makes Cargo rerun this script
+        // when CC/CFLAGS change, after which the stamp check in
+        // `archive_is_fresh` decides whether to rebuild. `prepare_builder`
+        // calls this again on the rebuild path; duplicate directives are
+        // harmless.
+        export_crate_overrides();
+        if self.archive_is_fresh(&lib_name) {
+            emit_warning(format!(
+                "Skipping {lib_name} rebuild: archive is up to date."
+            ));
+            println!("cargo:rustc-link-search=native={}", self.out_dir.display());
+            println!(
+                "cargo:rustc-link-lib={}={lib_name}",
+                self.output_lib_type.rust_link_lib_kind()
+            );
+            return;
+        }
+
+        let mut cc_build = self.prepare_builder();
+        self.run_compiler_checks(&mut cc_build);
+
+        self.add_all_files(sources, &mut cc_build);
 
         // When whole-archive linking is requested, suppress cc-rs's automatic
         // emission of `cargo:rustc-link-{lib,search}=` so we can emit our own
@@ -766,6 +927,10 @@ impl CcBuilder {
                 self.output_lib_type.rust_link_lib_kind()
             );
         }
+
+        // Record the stamp only after a successful compile, so a failed
+        // or interrupted build never marks a stale archive as fresh.
+        let _ = std::fs::write(self.stamp_path(), self.build_stamp(&lib_name).to_string());
     }
 
     // This performs basic checks of compiler capabilities and sets an appropriate flag on success.
@@ -1733,6 +1898,89 @@ mod tests {
                 "OPENSSL_SMALL".to_string(),
                 "1".to_string()
             )]
+        );
+    }
+
+    #[test]
+    fn test_should_define_ndebug() {
+        // Cargo's dev profile (like a CMake Debug build) keeps assertions.
+        assert!(!should_define_ndebug("0"));
+        // Every optimized profile matches CMake Release/RelWithDebInfo.
+        for opt_level in ["1", "2", "3", "s", "z"] {
+            assert!(
+                should_define_ndebug(opt_level),
+                "opt-level {opt_level} should define NDEBUG"
+            );
+        }
+    }
+
+    #[test]
+    fn test_newest_mtime_under() {
+        use std::path::PathBuf;
+        let base = std::env::temp_dir().join(format!(
+            "aws-lc-sys-newest-mtime-test-{}",
+            std::process::id()
+        ));
+        let nested = base.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        assert_eq!(newest_mtime_under(&[base.clone()]), None);
+
+        std::fs::write(nested.join("a.h"), b"x").unwrap();
+        let first = newest_mtime_under(&[base.clone()]).expect("expected an mtime");
+
+        // A later write in a sibling directory must win the maximum.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(base.join("b.c"), b"y").unwrap();
+        let second = newest_mtime_under(&[base.clone()]).expect("expected an mtime");
+        assert!(second >= first);
+
+        // Missing roots are skipped, not fatal.
+        assert_eq!(
+            newest_mtime_under(&[PathBuf::from("/nonexistent-aws-lc-sys-test")]),
+            None
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn test_build_stamp_changes_with_cflags() {
+        let _lock = ENV_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _target = EnvGuard::new("TARGET", "x86_64-unknown-linux-gnu");
+        let _opt = EnvGuard::new("OPT_LEVEL", "3");
+        // `build_stamp` transitively reads these via `is_small` /
+        // `should_build_jitter_entropy`; Cargo sets them for build
+        // scripts, but the builder-test harness must provide them.
+        let _arch = EnvGuard::new("CARGO_CFG_TARGET_ARCH", "x86_64");
+        let _os = EnvGuard::new("CARGO_CFG_TARGET_OS", "linux");
+        let _vendor = EnvGuard::new("CARGO_CFG_TARGET_VENDOR", "unknown");
+        let _env = EnvGuard::new("CARGO_CFG_TARGET_ENV", "gnu");
+        let _pkg = EnvGuard::new("CARGO_PKG_NAME", "aws-lc-sys");
+        let builder = CcBuilder::new(
+            std::env::temp_dir(),
+            std::env::temp_dir(),
+            Some("aws_lc_test".to_string()),
+            OutputLibType::Static,
+        );
+        let before = builder.build_stamp("aws_lc_test_crypto");
+        {
+            let _cflags = EnvGuard::new("CFLAGS", "-DSOME_FLAG=1");
+            assert_ne!(
+                builder.build_stamp("aws_lc_test_crypto"),
+                before,
+                "a CFLAGS change must invalidate the stamp"
+            );
+        }
+        assert_eq!(
+            builder.build_stamp("aws_lc_test_crypto"),
+            before,
+            "stamp must be stable when no relevant input changes"
+        );
+        assert_ne!(
+            builder.build_stamp("aws_lc_test_other"),
+            before,
+            "a different library name must change the stamp"
         );
     }
 

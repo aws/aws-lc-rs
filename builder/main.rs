@@ -1600,7 +1600,27 @@ pub(crate) fn emit_source_build_metadata(manifest_dir: &Path, build_prefix: &Opt
         println!("cargo:libssl={}", OutputLib::Ssl.libname(build_prefix));
     }
 
-    println!("cargo:rerun-if-changed=aws-lc/");
+    // Watch only the trees that can affect the compiled library. Watching
+    // all of `aws-lc/` made any change -- including unrelated files such as
+    // LICENSE or docs -- rerun the build script, and the `cc` builder then
+    // recompiled every translation unit. Keep this list in sync with
+    // `CcBuilder::input_roots`, plus the additional inputs only the CMake
+    // builder reads (its CMakeLists modules, libssl, FIPS tools).
+    for path in [
+        "aws-lc/crypto",
+        "aws-lc/include",
+        "aws-lc/third_party",
+        "aws-lc/tests/compiler_features_tests",
+        "aws-lc/CMakeLists.txt",
+        "aws-lc/cmake",
+        "aws-lc/ssl",
+        "aws-lc/provider",
+        "aws-lc/util/fipstools",
+        "generated-include",
+        "include",
+    ] {
+        println!("cargo:rerun-if-changed={path}");
+    }
 }
 
 /// System libraries that AWS-LC itself requires, beyond its own artifacts.

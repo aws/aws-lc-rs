@@ -233,6 +233,15 @@ impl CmakeBuilder {
         }
         if let Some(generator) = optional_env_optional_crate_target("CMAKE_GENERATOR") {
             set_env("CMAKE_GENERATOR", generator);
+        } else if target_os() != "windows"
+            && execute_command("ninja".as_ref(), &["--version".as_ref()]).status
+        {
+            // Ninja's startup and scheduling overhead is measurably lower
+            // than Make's for the several hundred translation units here,
+            // and it honors Cargo's jobserver directly. Only auto-select
+            // when no generator was requested; Windows keeps its existing
+            // generator selection (MSVC toolset handling, FIPS Ninja).
+            cmake_cfg.generator("Ninja");
         }
 
         if OutputLibType::default() == OutputLibType::Dynamic {

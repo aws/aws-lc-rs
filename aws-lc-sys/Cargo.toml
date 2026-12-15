@@ -46,6 +46,7 @@ include = [
     "/aws-lc/util/fipstools/**/CMakeLists.txt",
     "/aws-lc/util/fipstools/**/*.c",
     "/CMakeLists.txt",
+    "/CHANGELOG.md",
     "/builder/**/*.rs",
     "/builder/**/*.bat",
     "/builder/**/*.sh",
