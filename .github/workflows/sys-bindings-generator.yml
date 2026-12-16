@@ -31,6 +31,7 @@ env:
       "powerpc-unknown-linux-gnu": "ghcr.io/cross-rs/powerpc-unknown-linux-gnu@sha256:84bd0ecbfc229b6b7101ea6239823f36a5101b18a59b13f598736c72e8373c2b",
       "powerpc64le-unknown-linux-gnu": "ghcr.io/cross-rs/powerpc64le-unknown-linux-gnu@sha256:8bad1f2468e6cd53e6fd0825096d14f36c054a6ed8f4a002583db65c438e6bd8",
       "riscv64gc-unknown-linux-gnu": "ghcr.io/cross-rs/riscv64gc-unknown-linux-gnu@sha256:8b438aa2830b2009efad48b80acd15b32c50a3c33655c7203918e64ccf0c55fb",
+      "x86_64-linux-android": "ghcr.io/cross-rs/x86_64-linux-android@sha256:ecf8b58cea44dc623e66229b3d4ba0cd8bb9c0903f48b1ac3417326b92052522",
       "x86_64-unknown-linux-musl": "ghcr.io/cross-rs/x86_64-unknown-linux-musl@sha256:eab7cc0b74c748c99fd74d3eafb526a924bf795658cf3308727fd2a84df2379e"
     }
 
@@ -349,6 +350,7 @@ jobs:
           - "aarch64-unknown-linux-musl"
           - "i686-unknown-linux-gnu"
           - "riscv64gc-unknown-linux-gnu"
+          - "x86_64-linux-android"
           - "x86_64-unknown-linux-musl"
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0

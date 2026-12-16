@@ -36,6 +36,7 @@ platform_binding!(
     riscv64gc_unknown_linux_gnu_crypto
 );
 platform_binding!(x86_64_apple_darwin, x86_64_apple_darwin_crypto);
+platform_binding!(x86_64_linux_android, x86_64_linux_android_crypto);
 platform_binding!(x86_64_pc_windows_gnu, x86_64_pc_windows_gnu_crypto);
 platform_binding!(x86_64_pc_windows_msvc, x86_64_pc_windows_msvc_crypto);
 platform_binding!(x86_64_unknown_linux_gnu, x86_64_unknown_linux_gnu_crypto);

@@ -1010,6 +1010,7 @@ fn initialize() {
                     | "i686-pc-windows-msvc"
                     | "i686-unknown-linux-gnu"
                     | "riscv64gc-unknown-linux-gnu"
+                    | "x86_64-linux-android"
                     | "x86_64-pc-windows-gnu"
                     | "x86_64-pc-windows-msvc",
                 ) => Some(target),
@@ -1387,6 +1388,7 @@ fn prepare_cargo_cfg() {
         println!("cargo:rustc-check-cfg=cfg(i686_unknown_linux_gnu)");
         println!("cargo:rustc-check-cfg=cfg(riscv64gc_unknown_linux_gnu)");
         println!("cargo:rustc-check-cfg=cfg(x86_64_apple_darwin)");
+        println!("cargo:rustc-check-cfg=cfg(x86_64_linux_android)");
         println!("cargo:rustc-check-cfg=cfg(x86_64_pc_windows_gnu)");
         println!("cargo:rustc-check-cfg=cfg(x86_64_pc_windows_msvc)");
         println!("cargo:rustc-check-cfg=cfg(x86_64_unknown_linux_gnu)");
