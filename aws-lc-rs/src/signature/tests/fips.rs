@@ -875,4 +875,55 @@ mod pqdsa {
             }
         }
     }
+
+    /// Signing and verifying an external `mu` are the same approved ML-DSA operations as
+    /// ordinary signing and verification, including for an imported `mu`, whose derivation
+    /// the indicator cannot see.
+    #[cfg(feature = "unstable")]
+    #[test]
+    fn mldsa_external_mu_is_approved() {
+        use crate::signature::ml_dsa::{ExternalMu, MuContext};
+        use crate::signature::{ParsedPublicKey, PqdsaVerifier};
+
+        for signing_alg in [&ML_DSA_44_SIGNING, &ML_DSA_65_SIGNING, &ML_DSA_87_SIGNING] {
+            let keypair = PqdsaKeyPair::generate(signing_alg).unwrap();
+            let public_key = ParsedPublicKey::new(
+                signing_alg.verification_algorithm(),
+                keypair.public_key().as_ref(),
+            )
+            .unwrap();
+            let verifier = PqdsaVerifier::new(&public_key).unwrap();
+            let mut stream = MuContext::new_with_context(&verifier, b"protocol").unwrap();
+            let empty_message_mu = stream.clone().finish().unwrap();
+            stream.update(TEST_MESSAGE.as_bytes()).unwrap();
+            let derived =
+                assert_fips_status_indicator!(stream.finish(), FipsServiceStatus::Approved)
+                    .unwrap();
+            let imported =
+                ExternalMu::import_less_safe(derived.as_ref(), verifier.algorithm()).unwrap();
+
+            for mu in [&derived, &imported] {
+                let mut signature = vec![0u8; signing_alg.signature_len()];
+                let signature_len = assert_fips_status_indicator!(
+                    keypair.sign_external_mu(mu, &mut signature),
+                    FipsServiceStatus::Approved
+                )
+                .unwrap();
+                assert_eq!(signature_len, signature.len());
+
+                assert_fips_status_indicator!(
+                    verifier.verify_external_mu(mu, &signature),
+                    FipsServiceStatus::Approved
+                )
+                .unwrap();
+
+                // The key-binding hash succeeds; it must not mask the failed verification.
+                assert_fips_status_indicator!(
+                    verifier.verify_external_mu(&empty_message_mu, &signature),
+                    FipsServiceStatus::NonApproved
+                )
+                .unwrap_err();
+            }
+        }
+    }
 }
