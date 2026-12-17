@@ -63,8 +63,8 @@ function filter_symbols() {
 # The FIPS module boundary markers (BORINGSSL_bcm_text_{start,end,hash} and
 # BORINGSSL_bcm_rodata_{start,end}) cannot be prefixed: delocate emits them by their literal names
 # and inject_hash looks them up by those names, so a prefix header entry for them breaks the build
-# ("could not find .text module boundaries in object"). On aarch64, delocate declares
-# BORINGSSL_bcm_text_{start,end,hash} global, so they remain unprefixed globals in static builds.
+# ("could not find .text module boundaries in object"). Static FIPS builds keep them local (on
+# aarch64 since aws/aws-lc#3962); shared FIPS builds, as on macOS, export them.
 function filter_nm_symbols() {
   grep -v -E '^_Z' | grep -v -E '^\?' | grep -v 'BORINGSSL_bcm_'
 }
