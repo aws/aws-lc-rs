@@ -41,7 +41,12 @@ if [[ ! -f "${LIBCRYPTO}" ]]; then
 fi
 
 echo "Checking ${LIBCRYPTO} for globals without the '${PREFIX}' prefix"
-UNPREFIXED="$(nm --defined-only --extern-only --format=just-symbols "${LIBCRYPTO}" | grep -v -E '^$|:$' | LC_ALL=C sort -u | grep -v "^${PREFIX}" || true)"
+# An nm failure or an empty symbol list must fail the check, not pass it with nothing to report.
+if ! SYMBOLS="$(nm --defined-only --extern-only --format=just-symbols "${LIBCRYPTO}" | grep -v -E '^$|:$' | LC_ALL=C sort -u)" || [[ -z "${SYMBOLS}" ]]; then
+  echo "FAILED: unable to list the global symbols in ${LIBCRYPTO}" >&2
+  exit 1
+fi
+UNPREFIXED="$(grep -v "^${PREFIX}" <<<"${SYMBOLS}" || true)"
 
 if [[ -n "${UNPREFIXED}" ]]; then
   echo "FAILED: $(wc -l <<<"${UNPREFIXED}") unprefixed global symbol(s):" >&2

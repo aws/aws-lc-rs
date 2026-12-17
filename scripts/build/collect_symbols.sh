@@ -64,7 +64,9 @@ function filter_symbols() {
 # BORINGSSL_bcm_rodata_{start,end}) cannot be prefixed: delocate emits them by their literal names
 # and inject_hash looks them up by those names, so a prefix header entry for them breaks the build
 # ("could not find .text module boundaries in object"). Static FIPS builds keep them local (on
-# aarch64 since aws/aws-lc#3962); shared FIPS builds, as on macOS, export them.
+# aarch64 since aws/aws-lc#3962). Shared FIPS builds export them unprefixed, which is harmless on
+# macOS but not on Linux: a second shared FIPS libcrypto loaded into the same process binds to the
+# first one's markers and fails its integrity check at startup.
 function filter_nm_symbols() {
   grep -v -E '^_Z' | grep -v -E '^\?' | grep -v 'BORINGSSL_bcm_'
 }
