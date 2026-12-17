@@ -3,7 +3,7 @@
 
 use crate::{
     effective_target, emit_warning, get_rust_include_path, is_all_bindings, BindingOptions,
-    EnvGuard, COPYRIGHT, PRELUDE,
+    EnvGuard, COPYRIGHT, OPAQUE_FILE_BINDING, PRELUDE,
 };
 use bindgen::callbacks::{ItemInfo, ParseCallbacks};
 use std::fmt::Debug;
@@ -97,7 +97,13 @@ const BLOCKED_CONSTANTS: [&str; 3] = ["BN_DEC_FMT1", "BN_HEX_FMT1", "BN_HEX_FMT2
 
 fn configure_binding_scope(mut builder: bindgen::Builder, all_bindings: bool) -> bindgen::Builder {
     if all_bindings {
-        return builder.allowlist_file(r".*(/|\\)openssl((/|\\)[^/\\]+)+\.h");
+        // Keep the stdio APIs, but never derive FILE's layout or traverse its
+        // libc-specific implementation types.
+        return builder
+            .allowlist_file(r".*(/|\\)openssl((/|\\)[^/\\]+)+\.h")
+            .blocklist_type("FILE")
+            .opaque_type("FILE")
+            .raw_line(OPAQUE_FILE_BINDING);
     }
 
     for header in ALLOWED_HEADERS {
@@ -146,11 +152,12 @@ fn prepare_bindings_builder(manifest_dir: &Path, options: &BindingOptions) -> bi
                 .to_string(),
         );
 
-    builder = configure_binding_scope(builder, is_all_bindings());
-
     if !options.disable_prelude {
         builder = builder.raw_line(PRELUDE);
     }
+
+    // Inner attributes must precede the handwritten FILE item.
+    builder = configure_binding_scope(builder, is_all_bindings());
 
     if options.include_ssl {
         builder = builder.clang_arg("-DAWS_LC_RUST_INCLUDE_SSL");
@@ -195,6 +202,12 @@ void PREFIX_armv8_enable_dit(void);
 void PREFIX_SHA256(void);
 ";
 
+    const BIO_HEADER: &str = r"
+struct bio_st;
+typedef struct bio_st BIO;
+int PREFIX_BIO_get_fp(BIO *bio, FILE **file);
+";
+
     // Condensed from each libc's headers, keeping the typedef and field chains
     // that the blocked functions reach through FILE, va_list, and struct tm.
     const GLIBC: &str = r"
@@ -215,6 +228,25 @@ struct _IO_FILE {
   struct _IO_codecvt *_codecvt;
   struct _IO_wide_data *_wide_data;
 };
+typedef struct _IO_FILE FILE;
+struct tm { int tm_sec; long tm_gmtoff; const char *tm_zone; };
+";
+    const GLIBC_NEW: &str = r"
+typedef __builtin_va_list __gnuc_va_list;
+typedef __gnuc_va_list va_list;
+typedef unsigned long __uint64_t;
+struct _IO_FILE {
+  unsigned int _flags2 : 24;
+  char _short_backupbuf[1];
+  struct _IO_FILE **_prevchain;
+  __uint64_t _total_written;
+  char _unused2[8];
+};
+typedef struct _IO_FILE FILE;
+struct tm { int tm_sec; long tm_gmtoff; const char *tm_zone; };
+";
+    const OPAQUE_LIBC_FILE: &str = r"
+typedef __builtin_va_list va_list;
 typedef struct _IO_FILE FILE;
 struct tm { int tm_sec; long tm_gmtoff; const char *tm_zone; };
 ";
@@ -264,8 +296,10 @@ struct tm { int tm_sec; int tm_isdst; };
 
     // FreeBSD 14's stdio.h declares va_list as __va_list; 15.0 switched to
     // __builtin_va_list.
-    const LIBC_HEADERS: [(&str, &[&str]); 5] = [
+    const LIBC_HEADERS: [(&str, &[&str]); 7] = [
         ("glibc", &[GLIBC]),
+        ("glibc-new", &[GLIBC_NEW]),
+        ("opaque-file", &[OPAQUE_LIBC_FILE]),
         ("darwin", &[DARWIN]),
         ("freebsd14", &[FREEBSD, "typedef __va_list va_list;\n"]),
         (
@@ -300,9 +334,17 @@ struct tm { int tm_sec; int tm_isdst; };
             // with real system headers, they are reached only through the
             // declarations that use them.
             .header_contents("test/libc.h", &libc_header.concat())
+            .header_contents(
+                "test/openssl/bio.h",
+                &BIO_HEADER.replace(
+                    "PREFIX_",
+                    &prefix.map_or_else(String::new, |p| format!("{p}_")),
+                ),
+            )
             .clang_arg(format!("--target={target}"))
             .clang_arg("-nostdinc")
             .detect_include_paths(false)
+            .raw_line(PRELUDE)
             .layout_tests(false)
             .formatter(bindgen::Formatter::None);
         if let Some(prefix) = prefix {
@@ -399,8 +441,36 @@ impl < T > __BindgenUnionField < T > { pub const fn new () -> Self { } }
         }
     }
 
+    fn assert_no_file_internals(bindings: &str, context: &str) {
+        let declared = declared_items(bindings);
+        for name in [
+            "_IO_FILE",
+            "_IO_marker",
+            "_IO_codecvt",
+            "_IO_wide_data",
+            "_IO_lock_t",
+            "__sFILE",
+            "__sbuf",
+            "__sFILEX",
+            "_iobuf",
+            "fpos_t",
+            "__off_t",
+            "__off64_t",
+            "__darwin_off_t",
+            "__int64_t",
+            "__intptr_t",
+            "__mbstate_t",
+            "__uint64_t",
+        ] {
+            assert!(
+                !declared.contains(name),
+                "{context}: leaked {name}: {bindings}"
+            );
+        }
+    }
+
     #[test]
-    fn test_all_bindings_retain_platform_specific_items() {
+    fn test_all_bindings_retain_functions_without_file_internals() {
         for (libc, libc_header) in LIBC_HEADERS {
             for target in TARGETS {
                 for prefix in [None, Some("aws_lc_0_45_0")] {
@@ -410,14 +480,119 @@ impl < T > __BindgenUnionField < T > { pub const fn new () -> Self { } }
                         .iter()
                         .chain(&BLOCKED_TYPES)
                         .chain(&BLOCKED_CONSTANTS)
-                        .chain(&["SHA256"])
+                        .chain(&["SHA256", "BIO_get_fp"])
                     {
                         assert!(
                             declared.contains(name),
                             "{libc} {target}: missing {name}: {bindings}"
                         );
                     }
+                    assert_no_file_internals(&bindings, &format!("{libc} {target}"));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn test_all_bindings_do_not_depend_on_file_layout() {
+        for target in TARGETS {
+            let old = generate_test_bindings(true, target, None, &[GLIBC]);
+            let new = generate_test_bindings(true, target, None, &[GLIBC_NEW]);
+            assert_eq!(old, new, "FILE layout changed bindings for {target}");
+        }
+    }
+
+    fn assert_file_pointer_apis_compile(bindings: &str, context: &str) {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("bindings.rs");
+        let contract = r#"
+const _: unsafe extern "C" fn(*mut FILE) = BN_print_fp;
+const _: unsafe extern "C" fn(*mut BIO, *mut *mut FILE) -> core::ffi::c_int = BIO_get_fp;
+
+#[deny(improper_ctypes)]
+extern "C" {
+    fn file_pointer_abi(file: *mut FILE, out_file: *mut *mut FILE);
+}
+
+// A second matching impl makes inference ambiguous if FILE gains the trait.
+macro_rules! assert_not_impl {
+    ($bound:path) => {
+        const _: fn() = || {
+            trait AmbiguousIfImpl<A> { fn check() {} }
+            impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
+            impl<T: ?Sized + $bound> AmbiguousIfImpl<u8> for T {}
+            let _ = <FILE as AmbiguousIfImpl<_>>::check;
+        };
+    };
+}
+assert_not_impl!(Copy);
+assert_not_impl!(Clone);
+assert_not_impl!(Default);
+assert_not_impl!(Send);
+assert_not_impl!(Sync);
+assert_not_impl!(Unpin);
+"#;
+        std::fs::write(&source, format!("{bindings}\n{contract}")).unwrap();
+        let output = std::process::Command::new("rustc")
+            .args(["--edition=2021", "--crate-type=lib", "--emit=metadata"])
+            .arg(&source)
+            .current_dir(temp.path())
+            .output()
+            .expect("compile generated FILE bindings");
+        assert!(
+            output.status.success(),
+            "{context}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn test_opaque_file_compiles_with_pointer_apis() {
+        for (libc, libc_header) in LIBC_HEADERS {
+            let bindings = generate_test_bindings(true, TARGETS[0], None, libc_header);
+            assert_file_pointer_apis_compile(&bindings, libc);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires bindgen-cli; exercised by cranelift-bindgen-test CI"]
+    fn test_external_bindgen_excludes_file_internals() {
+        let temp = tempfile::tempdir().unwrap();
+        let openssl = temp.path().join("openssl");
+        std::fs::create_dir(&openssl).unwrap();
+        let header = openssl.join("mem.h");
+        std::fs::write(
+            &header,
+            format!(
+                "#include <libc.h>\n#include <openssl/bio.h>\n{}",
+                OPENSSL_HEADER.replace("PREFIX_", "")
+            ),
+        )
+        .unwrap();
+        std::fs::write(openssl.join("bio.h"), BIO_HEADER.replace("PREFIX_", "")).unwrap();
+        let generated = temp.path().join("bindings.rs");
+        for (libc, libc_header) in LIBC_HEADERS {
+            std::fs::write(temp.path().join("libc.h"), libc_header.concat()).unwrap();
+            // Cover both OUT_DIR output and a module with the generated prelude.
+            for disable_prelude in [true, false] {
+                let output = std::process::Command::new("bindgen")
+                    .args(crate::external_bindgen_args(
+                        header.to_str().unwrap(),
+                        generated.to_str().unwrap(),
+                        disable_prelude,
+                    ))
+                    .args(["--", "--target=x86_64-unknown-linux-gnu", "-nostdinc", "-I"])
+                    .arg(temp.path())
+                    .output()
+                    .expect("run bindgen-cli");
+                assert!(
+                    output.status.success(),
+                    "{libc}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let bindings = std::fs::read_to_string(&generated).unwrap();
+                assert_no_file_internals(&bindings, libc);
+                assert_file_pointer_apis_compile(&bindings, libc);
             }
         }
     }

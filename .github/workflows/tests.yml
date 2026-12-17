@@ -1415,9 +1415,12 @@ jobs:
           RUSTFLAGS: ''
         run: cargo install --locked bindgen-cli
       - name: Run binding generator unit tests
+        shell: bash
         env:
           RUSTFLAGS: ''
-        run: cargo test -p builder-test --features bindgen sys_bindgen::tests
+        run: |
+          cargo test -p builder-test --features bindgen sys_bindgen::tests
+          cargo test -p builder-test --features bindgen sys_bindgen::tests::test_external_bindgen_excludes_file_internals -- --ignored
       - name: Run cargo test (internal bindgen)
         shell: bash
         run: cargo -Zcodegen-backend --config 'profile.dev.codegen-backend="cranelift"' test -p aws-lc-rs --no-default-features --features aws-lc-sys,bindgen --tests
