@@ -507,6 +507,7 @@ BN_ucmp
 BN_usub
 BN_value_one
 BN_zero
+BORINGSSL_integrity_test
 BORINGSSL_self_test
 BUF_MEM_append
 BUF_MEM_free
@@ -1790,6 +1791,15 @@ i2v_GENERAL_NAMES
 ISSUING_DIST_POINT_free
 ISSUING_DIST_POINT_it
 ISSUING_DIST_POINT_new
+jent_entropy_collector_alloc
+jent_entropy_collector_free
+jent_entropy_init
+jent_entropy_init_ex
+jent_entropy_switch_notime_impl
+jent_read_entropy
+jent_read_entropy_safe
+jent_set_fips_failure_callback
+jent_version
 KBKDF_ctr_hmac
 Keccak1600_Squeeze
 lh_doall_arg

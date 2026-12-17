@@ -19,8 +19,10 @@ function cmake_build_options() {
   fi
 }
 
+# Keep in sync with scripts/build/collect_symbols.sh: every global is prefixed except the FIPS
+# module boundary markers, which delocate and inject_hash refer to by their literal names.
 function filter_symbols() {
-  grep -v "^_\?bignum_" | grep -v "_\?curve25519_x25519" | grep -v "_\?edwards25519_" | grep -v "_\?p256_montj" | grep -v "_\?p384_montj" | grep -v "_\?p521_montj" | grep -v "_\?p521_j" | grep -v "_\?jent_"
+  grep -v 'BORINGSSL_bcm_'
 }
 
 REPO_ROOT=$(git rev-parse --show-toplevel)

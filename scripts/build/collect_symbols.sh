@@ -57,15 +57,18 @@ if [[ ! -d "${AWS_LC_DIR}" ]]; then
 fi
 
 function filter_symbols() {
-if [[ "${CRATE_NAME}" =~ fips ]]; then
-  grep -E '^\w*$' | grep -v -E "^_?bignum_" | grep -v "curve25519_x25519" | grep -v "edwards25519_" | grep -v "p256_montj" | grep -v "p384_montj" | grep -v "p521_montj" | grep -v "p521_j" | grep -v "jent_"
-else
   grep -E '^\w*$'
-fi
 }
 
+# The FIPS module boundary markers (BORINGSSL_bcm_text_{start,end,hash} and
+# BORINGSSL_bcm_rodata_{start,end}) cannot be prefixed: delocate emits them by their literal names
+# and inject_hash looks them up by those names, so a prefix header entry for them breaks the build
+# ("could not find .text module boundaries in object"). Static FIPS builds keep them local (on
+# aarch64 since aws/aws-lc#3962). Shared FIPS builds export them unprefixed, which is harmless on
+# macOS but not on Linux: a second shared FIPS libcrypto loaded into the same process binds to the
+# first one's markers and fails its integrity check at startup.
 function filter_nm_symbols() {
-  grep -v -E '^_Z' | grep -v -E '^\?' | grep -v 'BORINGSSL_bcm_' | grep -v 'BORINGSSL_integrity_test'
+  grep -v -E '^_Z' | grep -v -E '^\?' | grep -v 'BORINGSSL_bcm_'
 }
 
 function filter_windows_symbols() {

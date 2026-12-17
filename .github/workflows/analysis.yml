@@ -256,8 +256,17 @@ jobs:
           grep "${LINKS_LINE}" aws-lc-fips-sys/Cargo.toml
   symbol-conflicts:
     if: github.repository_owner == 'aws'
-    name: Verify prefixing
-    runs-on: ubuntu-latest
+    name: Verify prefixing${{ matrix.name-suffix }}
+    runs-on: ${{ matrix.host }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # "Verify prefixing" is a required status check, so the x86_64 job keeps that name.
+          - host: ubuntu-latest
+            name-suffix: ''
+          - host: ubuntu-24.04-arm
+            name-suffix: ' (ubuntu-24.04-arm)'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -269,6 +278,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '>=1.18'
+      - name: Assert aws-lc-fips-sys globals are prefixed
+        run: ./scripts/tests/assert_fips_sys_prefixed_symbols.sh
       - name: Run assert script
         run: ./scripts/tests/prefix_test.rs
   jitter-entropy:

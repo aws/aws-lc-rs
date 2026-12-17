@@ -1601,6 +1601,9 @@ pub(crate) fn emit_source_build_metadata(manifest_dir: &Path, build_prefix: &Opt
     }
 
     println!("cargo:rerun-if-changed=aws-lc/");
+    // The prefix headers are build inputs as well: without this, regenerating
+    // only those headers leaves a stale library in a reused target directory.
+    println!("cargo:rerun-if-changed=generated-include/");
 }
 
 /// System libraries that AWS-LC itself requires, beyond its own artifacts.
