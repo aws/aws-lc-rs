@@ -122,7 +122,7 @@ See our [CI workflow configuration](https://github.com/aws/aws-lc-rs/blob/main/.
 | `arm-linux-androideabi`   | ✓     | ✓     |
 | `armv7-linux-androideabi` | ✓     | ✓     |
 | `i686-linux-android`      | ✓     |       |
-| `x86_64-linux-android`    | ✓     |       |
+| `x86_64-linux-android`    | ✓     | ✓     |
 
 ### BSD Platforms
 
