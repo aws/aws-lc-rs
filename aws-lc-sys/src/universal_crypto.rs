@@ -699,6 +699,10 @@ pub const BN_R_BAD_ENCODING: i32 = 117;
 pub const BN_R_ENCODE_ERROR: i32 = 118;
 pub const BN_R_INVALID_INPUT: i32 = 119;
 pub const BN_F_BN_GENERATE_PRIME_EX: i32 = 0;
+pub const BF_ENCRYPT: i32 = 1;
+pub const BF_DECRYPT: i32 = 0;
+pub const BF_ROUNDS: i32 = 16;
+pub const BF_BLOCK: i32 = 8;
 pub const CBS_ASN1_TAG_SHIFT: i32 = 24;
 pub const CBS_ASN1_CONSTRUCTED: i32 = 536870912;
 pub const CBS_ASN1_UNIVERSAL: i32 = 0;
@@ -6834,6 +6838,102 @@ impl Default for blake2b_state_st {
             s.assume_init()
         }
     }
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct bf_key_st {
+    pub P: [u32; 18usize],
+    pub S: [u32; 1024usize],
+}
+#[test]
+fn bindgen_test_layout_bf_key_st() {
+    const UNINIT: ::std::mem::MaybeUninit<bf_key_st> = ::std::mem::MaybeUninit::uninit();
+    let ptr = UNINIT.as_ptr();
+    assert_eq!(
+        ::std::mem::size_of::<bf_key_st>(),
+        4168usize,
+        "Size of bf_key_st"
+    );
+    assert_eq!(
+        ::std::mem::align_of::<bf_key_st>(),
+        4usize,
+        "Alignment of bf_key_st"
+    );
+    assert_eq!(
+        unsafe { ::std::ptr::addr_of!((*ptr).P) as usize - ptr as usize },
+        0usize,
+        "Offset of field: bf_key_st::P"
+    );
+    assert_eq!(
+        unsafe { ::std::ptr::addr_of!((*ptr).S) as usize - ptr as usize },
+        72usize,
+        "Offset of field: bf_key_st::S"
+    );
+}
+impl Default for bf_key_st {
+    fn default() -> Self {
+        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+pub type BF_KEY = bf_key_st;
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_BF_set_key"]
+    pub fn BF_set_key(key: *mut BF_KEY, len: usize, data: *const u8);
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_BF_encrypt"]
+    pub fn BF_encrypt(data: *mut u32, key: *const BF_KEY);
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_BF_decrypt"]
+    pub fn BF_decrypt(data: *mut u32, key: *const BF_KEY);
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_BF_ecb_encrypt"]
+    pub fn BF_ecb_encrypt(
+        in_: *const u8,
+        out: *mut u8,
+        key: *const BF_KEY,
+        enc: ::std::os::raw::c_int,
+    );
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_BF_cbc_encrypt"]
+    pub fn BF_cbc_encrypt(
+        in_: *const u8,
+        out: *mut u8,
+        length: usize,
+        schedule: *const BF_KEY,
+        ivec: *mut u8,
+        enc: ::std::os::raw::c_int,
+    );
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_BF_cfb64_encrypt"]
+    pub fn BF_cfb64_encrypt(
+        in_: *const u8,
+        out: *mut u8,
+        length: usize,
+        schedule: *const BF_KEY,
+        ivec: *mut u8,
+        num: *mut ::std::os::raw::c_int,
+        encrypt: ::std::os::raw::c_int,
+    );
+}
+extern "C" {
+    #[link_name = "aws_lc_0_48_0_BF_ofb64_encrypt"]
+    pub fn BF_ofb64_encrypt(
+        in_: *const u8,
+        out: *mut u8,
+        length: usize,
+        schedule: *const BF_KEY,
+        ivec: *mut u8,
+        num: *mut ::std::os::raw::c_int,
+    );
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
