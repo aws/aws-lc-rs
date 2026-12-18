@@ -53,19 +53,21 @@ feature or install the [bindgen-cli](https://crates.io/crates/bindgen-cli).
 
 ### Pregenerated Bindings Availability
 
-Targets
--------------
-aarch64_apple_darwin
-aarch64_pc_windows_msvc
-aarch64_unknown_linux_gnu
-aarch64_unknown_linux_musl
-i686_pc_windows_msvc
-i686_unknown_linux_gnu
-x86_64_apple_darwin
-x86_64_pc_windows_gnu
-x86_64_pc_windows_msvc
-x86_64_unknown_linux_gnu
-x86_64_unknown_linux_musl
+| Targets                     |
+|-----------------------------|
+| aarch64_apple_darwin        |
+| aarch64_linux_android       |
+| aarch64_pc_windows_msvc     |
+| aarch64_unknown_linux_gnu   |
+| aarch64_unknown_linux_musl  |
+| i686_pc_windows_msvc        |
+| i686_unknown_linux_gnu      |
+| riscv64gc_unknown_linux_gnu |
+| x86_64_apple_darwin         |
+| x86_64_pc_windows_gnu       |
+| x86_64_pc_windows_msvc      |
+| x86_64_unknown_linux_gnu    |
+| x86_64_unknown_linux_musl   |
 
 ### Use of prebuilt NASM objects
 
