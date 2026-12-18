@@ -496,20 +496,27 @@ fn digest_test_fmt() {
 }
 
 #[cfg(feature = "unstable")]
-mod shake {
+mod xof {
     use aws_lc_rs::unstable::digest::{
-        shake128, shake256, Shake128, Shake256, ShakeReader, SHAKE128_BLOCK_LEN, SHAKE256_BLOCK_LEN,
+        xof, XofAlgorithm, XofContext, XofReader, SHAKE128, SHAKE256,
     };
     use aws_lc_rs::{test, test_file};
 
-    /// Runs the NIST CAVP `VariableOut` vectors through the one-shot function, the
-    /// single-call `finish`, and the incremental reader squeezing in several chunk sizes.
-    fn run_variable_out_test(
-        test_file: test::File,
-        one_shot: fn(&[u8], &mut [u8]),
-        finish: fn(&[u8], &mut [u8]),
-        reader: fn(&[u8]) -> ShakeReader,
-    ) {
+    const ALGORITHMS: [&XofAlgorithm; 2] = [&SHAKE128, &SHAKE256];
+
+    fn input(len: usize) -> Vec<u8> {
+        (0..len).map(|i| u8::try_from(i % 251).unwrap()).collect()
+    }
+
+    fn new_reader(algorithm: &'static XofAlgorithm, msg: &[u8]) -> XofReader {
+        let mut ctx = XofContext::new(algorithm);
+        ctx.update(msg);
+        ctx.into_reader()
+    }
+
+    /// Runs the NIST CAVP `VariableOut` vectors through `xof`, `XofContext::finish`,
+    /// and `XofReader::squeeze` in several chunk sizes.
+    fn run_variable_out_test(test_file: test::File, algorithm: &'static XofAlgorithm) {
         test::run(test_file, |section, test_case| {
             assert_eq!(section, "");
             let out_len_bits = test_case.consume_usize("Outputlen");
@@ -519,18 +526,20 @@ mod shake {
             assert_eq!(expected.len(), out_len_bits / 8);
 
             let mut actual = vec![0u8; expected.len()];
-            one_shot(&msg, &mut actual);
+            xof(algorithm, &msg, &mut actual);
             assert_eq!(expected, actual);
 
+            let mut ctx = XofContext::new(algorithm);
+            ctx.update(&msg);
             let mut actual = vec![0u8; expected.len()];
-            finish(&msg, &mut actual);
+            ctx.finish(&mut actual);
             assert_eq!(expected, actual);
 
             for chunk_len in [1, 7, 32, expected.len()] {
-                let mut r = reader(&msg);
+                let mut reader = new_reader(algorithm, &msg);
                 let mut actual = vec![0u8; expected.len()];
                 for chunk in actual.chunks_mut(chunk_len) {
-                    r.squeeze(chunk);
+                    reader.squeeze(chunk);
                 }
                 assert_eq!(expected, actual, "chunk_len = {chunk_len}");
             }
@@ -541,157 +550,37 @@ mod shake {
 
     #[test]
     fn shake128_variable_out_known_answer_test() {
-        run_variable_out_test(
-            test_file!("data/shake128_variable_out.txt"),
-            shake128,
-            |msg, out| {
-                let mut ctx = Shake128::new();
-                ctx.update(msg);
-                ctx.finish(out);
-            },
-            |msg| {
-                let mut ctx = Shake128::default();
-                ctx.update(msg);
-                ctx.finalize_xof()
-            },
-        );
+        run_variable_out_test(test_file!("data/shake128_variable_out.txt"), &SHAKE128);
     }
 
     #[test]
     fn shake256_variable_out_known_answer_test() {
-        run_variable_out_test(
-            test_file!("data/shake256_variable_out.txt"),
-            shake256,
-            |msg, out| {
-                let mut ctx = Shake256::new();
-                ctx.update(msg);
-                ctx.finish(out);
-            },
-            |msg| {
-                let mut ctx = Shake256::default();
-                ctx.update(msg);
-                ctx.finalize_xof()
-            },
-        );
+        run_variable_out_test(test_file!("data/shake256_variable_out.txt"), &SHAKE256);
     }
-
-    macro_rules! shake_consistency_tests {
-        ($mod_name:ident, $ctx:ident, $one_shot:ident, $block_len:ident) => {
-            mod $mod_name {
-                use super::*;
-
-                fn input(len: usize) -> Vec<u8> {
-                    (0..len).map(|i| u8::try_from(i % 251).unwrap()).collect()
-                }
-
-                /// Absorbing in uneven pieces around the rate boundary matches the one-shot.
-                #[test]
-                fn update_splits() {
-                    let msg = input(3 * $block_len + 5);
-                    let mut expected = [0u8; 2 * $block_len + 3];
-                    $one_shot(&msg, &mut expected);
-
-                    for split in [0, 1, $block_len - 1, $block_len, $block_len + 1, msg.len()] {
-                        let mut ctx = $ctx::new();
-                        ctx.update(&msg[..split]);
-                        ctx.update(&[]);
-                        ctx.update(&msg[split..]);
-                        let mut actual = [0u8; 2 * $block_len + 3];
-                        ctx.finish(&mut actual);
-                        assert_eq!(expected, actual, "split = {split}");
-                    }
-                }
-
-                /// Squeezing across rate boundaries, including empty squeezes, continues
-                /// the same output stream as one long output.
-                #[test]
-                fn squeeze_stream() {
-                    let msg = input(42);
-                    let mut expected = [0u8; 4 * $block_len];
-                    $one_shot(&msg, &mut expected);
-
-                    let mut ctx = $ctx::new();
-                    ctx.update(&msg);
-                    let mut reader = ctx.finalize_xof();
-                    let mut actual = [0u8; 4 * $block_len];
-                    let mut offset = 0;
-                    for len in [0, 1, $block_len - 1, 0, $block_len, $block_len + 1] {
-                        reader.squeeze(&mut actual[offset..offset + len]);
-                        offset += len;
-                    }
-                    reader.squeeze(&mut actual[offset..]);
-                    assert_eq!(expected, actual);
-                }
-
-                /// A prefix of a longer output equals a shorter output.
-                #[test]
-                fn output_prefix() {
-                    let mut long = [0u8; 3 * $block_len];
-                    $one_shot(b"prefix", &mut long);
-                    for len in [0, 1, 31, $block_len, $block_len + 1] {
-                        let mut short = vec![0u8; len];
-                        $one_shot(b"prefix", &mut short);
-                        assert_eq!(&long[..len], &short[..]);
-                    }
-                }
-
-                /// Clones of the absorbing context and of the reader continue independently.
-                #[test]
-                fn clone() {
-                    let mut ctx = $ctx::new();
-                    ctx.update(b"hello, ");
-                    let mut ctx_clone = ctx.clone();
-                    ctx.update(b"world");
-                    ctx_clone.update(b"world");
-
-                    let mut reader = ctx.finalize_xof();
-                    let mut first = [0u8; 10];
-                    reader.squeeze(&mut first);
-                    let mut reader_clone = reader.clone();
-
-                    let mut rest = [0u8; 50];
-                    let mut rest_clone = [0u8; 50];
-                    reader.squeeze(&mut rest);
-                    reader_clone.squeeze(&mut rest_clone);
-                    assert_eq!(rest, rest_clone);
-
-                    let mut from_clone = [0u8; 60];
-                    ctx_clone.finish(&mut from_clone);
-                    assert_eq!(&from_clone[..10], &first);
-                    assert_eq!(&from_clone[10..], &rest);
-                }
-
-                #[test]
-                fn debug() {
-                    let ctx = $ctx::new();
-                    assert_eq!(format!("{ctx:?}"), concat!(stringify!($ctx), " { .. }"));
-                    assert!(format!("{:?}", ctx.finalize_xof()).starts_with("ShakeReader"));
-                }
-            }
-        };
-    }
-
-    shake_consistency_tests!(shake128_consistency, Shake128, shake128, SHAKE128_BLOCK_LEN);
-    shake_consistency_tests!(shake256_consistency, Shake256, shake256, SHAKE256_BLOCK_LEN);
 
     /// Values computed independently of AWS-LC (Python's `hashlib`), several spanning more
-    /// than one rate block of output. The `0xa3` vectors are the NIST FIPS 202 examples.
+    /// than one block of output. The `0xa3` vectors are the NIST FIPS 202 examples.
     #[test]
     fn long_output_known_answers() {
-        fn check(f: fn(&[u8], &mut [u8]), msg: &[u8], out_len: usize, expected_tail: &str) {
+        fn check(
+            algorithm: &'static XofAlgorithm,
+            msg: &[u8],
+            out_len: usize,
+            expected_tail: &str,
+        ) {
             let expected_tail = test::from_hex(expected_tail).unwrap();
             let mut out = vec![0u8; out_len];
-            f(msg, &mut out);
+            xof(algorithm, msg, &mut out);
             assert_eq!(&out[out_len - expected_tail.len()..], &expected_tail[..]);
         }
         check(
-            shake128,
+            &SHAKE128,
             b"",
             256,
             "22a96188d032675c8ac850933c7aff1533b94c834adbb69c6115bad4692d8619",
         );
         check(
-            shake256,
+            &SHAKE256,
             b"",
             64,
             "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f\
@@ -700,16 +589,135 @@ mod shake {
         // The 1600-bit message of repeated 0xa3 bytes, 4096 bits of output.
         let msg = [0xa3u8; 200];
         check(
-            shake128,
+            &SHAKE128,
             &msg,
             512,
             "44c9fb359fd56ac0a9a75a743cff6862f17d7259ab075216c0699511643b6439",
         );
         check(
-            shake256,
+            &SHAKE256,
             &msg,
             512,
             "6a1a9d7846436e4dca5728b6f760eef0ca92bf0be5615e96959d767197a0beeb",
         );
+    }
+
+    /// Absorbing in uneven pieces around the block boundary matches `xof`.
+    #[test]
+    fn update_splits() {
+        for algorithm in ALGORITHMS {
+            let block_len = algorithm.block_len();
+            let msg = input(3 * block_len + 5);
+            let mut expected = vec![0u8; 2 * block_len + 3];
+            xof(algorithm, &msg, &mut expected);
+
+            for split in [0, 1, block_len - 1, block_len, block_len + 1, msg.len()] {
+                let mut ctx = XofContext::new(algorithm);
+                ctx.update(&msg[..split]);
+                ctx.update(&[]);
+                ctx.update(&msg[split..]);
+                let mut actual = vec![0u8; expected.len()];
+                ctx.finish(&mut actual);
+                assert_eq!(expected, actual, "{algorithm:?}, split = {split}");
+            }
+        }
+    }
+
+    /// Squeezing across block boundaries, including empty squeezes, continues the same
+    /// output stream as one long output.
+    #[test]
+    fn squeeze_stream() {
+        for algorithm in ALGORITHMS {
+            let block_len = algorithm.block_len();
+            let msg = input(42);
+            let mut expected = vec![0u8; 4 * block_len];
+            xof(algorithm, &msg, &mut expected);
+
+            let mut reader = new_reader(algorithm, &msg);
+            let mut actual = vec![0u8; expected.len()];
+            let mut offset = 0;
+            for len in [0, 1, block_len - 1, 0, block_len, block_len + 1] {
+                reader.squeeze(&mut actual[offset..offset + len]);
+                offset += len;
+            }
+            reader.squeeze(&mut actual[offset..]);
+            assert_eq!(expected, actual, "{algorithm:?}");
+        }
+    }
+
+    /// A prefix of a longer output equals a shorter output.
+    #[test]
+    fn output_prefix() {
+        for algorithm in ALGORITHMS {
+            let block_len = algorithm.block_len();
+            let mut long = vec![0u8; 3 * block_len];
+            xof(algorithm, b"prefix", &mut long);
+            for len in [0, 1, 31, block_len, block_len + 1] {
+                let mut short = vec![0u8; len];
+                xof(algorithm, b"prefix", &mut short);
+                assert_eq!(&long[..len], &short[..], "{algorithm:?}, len = {len}");
+            }
+        }
+    }
+
+    /// Clones of the context and of the reader continue independently.
+    #[test]
+    fn clone() {
+        for algorithm in ALGORITHMS {
+            let mut ctx = XofContext::new(algorithm);
+            ctx.update(b"hello, ");
+            let mut ctx_clone = ctx.clone();
+            ctx.update(b"world");
+            ctx_clone.update(b"world");
+
+            let mut reader = ctx.into_reader();
+            let mut first = [0u8; 10];
+            reader.squeeze(&mut first);
+            let mut reader_clone = reader.clone();
+
+            let mut rest = [0u8; 50];
+            let mut rest_clone = [0u8; 50];
+            reader.squeeze(&mut rest);
+            reader_clone.squeeze(&mut rest_clone);
+            assert_eq!(rest, rest_clone, "{algorithm:?}");
+
+            let mut from_clone = [0u8; 60];
+            ctx_clone.finish(&mut from_clone);
+            assert_eq!(&from_clone[..10], &first, "{algorithm:?}");
+            assert_eq!(&from_clone[10..], &rest, "{algorithm:?}");
+        }
+    }
+
+    #[test]
+    fn algorithm() {
+        assert_eq!(168, SHAKE128.block_len());
+        assert_eq!(136, SHAKE256.block_len());
+        assert_eq!(SHAKE128, SHAKE128);
+        assert_ne!(SHAKE128, SHAKE256);
+        for algorithm in ALGORITHMS {
+            let ctx = XofContext::new(algorithm);
+            assert_eq!(algorithm, ctx.algorithm());
+            assert_eq!(algorithm, ctx.into_reader().algorithm());
+        }
+    }
+
+    #[test]
+    fn fmt() {
+        assert_eq!("SHAKE128", format!("{SHAKE128:?}"));
+        assert_eq!("SHAKE256", format!("{SHAKE256:?}"));
+        let ctx = XofContext::new(&SHAKE256);
+        assert_eq!("XofContext { algorithm: SHAKE256 }", format!("{ctx:?}"));
+        assert_eq!(
+            "XofReader { algorithm: SHAKE256 }",
+            format!("{:?}", ctx.into_reader())
+        );
+    }
+
+    #[test]
+    fn send_sync() {
+        test::compile_time_assert_send::<XofContext>();
+        test::compile_time_assert_sync::<XofContext>();
+        test::compile_time_assert_send::<XofReader>();
+        test::compile_time_assert_sync::<XofReader>();
     }
 }

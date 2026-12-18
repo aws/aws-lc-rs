@@ -3,28 +3,32 @@
 
 //! Unstable digest algorithms and extendable-output functions.
 //!
-//! [`KECCAK256`] is used with [`crate::digest::digest`] and
-//! [`crate::digest::Context`] exactly like the stable algorithms. It is
-//! unavailable with the `fips` feature.
+#![cfg_attr(
+    not(feature = "fips"),
+    doc = "[`KECCAK256`] is used with [`crate::digest::digest`] and [`crate::digest::Context`] \
+           exactly like the stable algorithms. It is unavailable with the `fips` feature."
+)]
 //!
-//! [`shake128`], [`shake256`], [`Shake128`] and [`Shake256`] implement the SHAKE
-//! extendable-output functions (XOFs) of [FIPS 202], whose output length is chosen by
-//! the caller.
+//! [`SHAKE128`] and [`SHAKE256`] are the SHAKE extendable-output functions (XOFs) of
+//! [FIPS 202], whose output length is chosen by the caller. They are used with [`xof`]
+//! and [`XofContext`] much like the stable algorithms are used with
+//! [`crate::digest::digest`] and [`crate::digest::Context`].
 //!
 //! # Example
 //!
 //! ```
-//! use aws_lc_rs::unstable::digest::{shake256, Shake256};
+//! use aws_lc_rs::unstable::digest;
 //!
-//! // One-shot: fill a buffer of any length.
+//! // Using `digest::xof`
 //! let mut one_shot = [0u8; 64];
-//! shake256(b"hello, world", &mut one_shot);
+//! digest::xof(&digest::SHAKE256, b"hello, world", &mut one_shot);
 //!
-//! // Incremental: absorb in pieces, then squeeze in pieces.
-//! let mut ctx = Shake256::new();
-//! ctx.update(b"hello, ");
+//! // Using `digest::XofContext`, squeezing the output in pieces
+//! let mut ctx = digest::XofContext::new(&digest::SHAKE256);
+//! ctx.update(b"hello");
+//! ctx.update(b", ");
 //! ctx.update(b"world");
-//! let mut reader = ctx.finalize_xof();
+//! let mut reader = ctx.into_reader();
 //! let mut first = [0u8; 32];
 //! let mut second = [0u8; 32];
 //! reader.squeeze(&mut first);
@@ -40,6 +44,4 @@
 #[cfg_attr(aws_lc_rs_docsrs, doc(cfg(not(feature = "fips"))))]
 pub use crate::digest::sha::{KECCAK256, KECCAK256_OUTPUT_LEN};
 
-pub use crate::digest::shake::{
-    shake128, shake256, Shake128, Shake256, ShakeReader, SHAKE128_BLOCK_LEN, SHAKE256_BLOCK_LEN,
-};
+pub use crate::digest::xof::{xof, XofAlgorithm, XofContext, XofReader, SHAKE128, SHAKE256};

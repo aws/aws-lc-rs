@@ -37,7 +37,7 @@ pub(crate) mod digest_ctx;
 pub(crate) mod sha;
 // SHAKE128/SHAKE256 are exposed through `crate::unstable::digest`.
 #[cfg(feature = "unstable")]
-pub(crate) mod shake;
+pub(crate) mod xof;
 #[cfg(all(not(feature = "fips"), feature = "unstable"))]
 use crate::aws_lc::EVP_keccak256;
 use crate::aws_lc::{
