@@ -251,43 +251,38 @@ impl CcBuilder {
             build_options.push(BuildOption::define("_DARWIN_C_SOURCE", "1"));
         }
 
-        if !is_cl_like && !matches!(cargo_env("OPT_LEVEL").as_str(), "0" | "1" | "2") {
+        if !is_cl_like {
             let path_str = if do_quote_paths {
                 format!("\"{}\"", self.manifest_dir.display())
             } else {
                 format!("{}", self.manifest_dir.display())
             };
 
-            let flag = format!("-ffile-prefix-map={path_str}=");
-            if let Ok(true) = cc_build.is_flag_supported(&flag) {
-                emit_warning(format!("Using flag: {flag}"));
-                build_options.push(BuildOption::flag(&flag));
-            } else {
-                emit_warning(
-                    "NOTICE: Build environment source paths might be visible in release binary.",
-                );
-                let flag = format!("-fdebug-prefix-map={path_str}=");
+            if matches!(cargo_env("OPT_LEVEL").as_str(), "0" | "1" | "2") {
+                // Builds below opt-level 3 keep the real source paths in their debug info, but
+                // `__FILE__` (used by AWS-LC's error reporting and assertions) must not embed the
+                // build directory in the binary. `-fmacro-prefix-map` only rewrites `__FILE__`
+                // and `__BASE_FILE__`, so debug info is unaffected.
+                let flag = format!("-fmacro-prefix-map={path_str}=");
                 if let Ok(true) = cc_build.is_flag_supported(&flag) {
                     emit_warning(format!("Using flag: {flag}"));
                     build_options.push(BuildOption::flag(&flag));
                 }
-            }
-        }
-
-        if !is_cl_like && matches!(cargo_env("OPT_LEVEL").as_str(), "0" | "1" | "2") {
-            // Unoptimized builds keep the real source paths in their debug info, but `__FILE__`
-            // (used by AWS-LC's error reporting and assertions) must not embed the build
-            // directory in the binary. `-fmacro-prefix-map` only rewrites `__FILE__` and
-            // `__BASE_FILE__`, so debug info is unaffected.
-            let path_str = if do_quote_paths {
-                format!("\"{}\"", self.manifest_dir.display())
             } else {
-                format!("{}", self.manifest_dir.display())
-            };
-            let flag = format!("-fmacro-prefix-map={path_str}=");
-            if let Ok(true) = cc_build.is_flag_supported(&flag) {
-                emit_warning(format!("Using flag: {flag}"));
-                build_options.push(BuildOption::flag(&flag));
+                let flag = format!("-ffile-prefix-map={path_str}=");
+                if let Ok(true) = cc_build.is_flag_supported(&flag) {
+                    emit_warning(format!("Using flag: {flag}"));
+                    build_options.push(BuildOption::flag(&flag));
+                } else {
+                    emit_warning(
+                        "NOTICE: Build environment source paths might be visible in release binary.",
+                    );
+                    let flag = format!("-fdebug-prefix-map={path_str}=");
+                    if let Ok(true) = cc_build.is_flag_supported(&flag) {
+                        emit_warning(format!("Using flag: {flag}"));
+                        build_options.push(BuildOption::flag(&flag));
+                    }
+                }
             }
         }
 
@@ -1389,7 +1384,7 @@ mod tests {
     #[test]
     fn test_macro_prefix_map_below_opt_level_3() {
         let host_os = std::env::consts::OS;
-        if !(host_os == "linux" || host_os.ends_with("bsd")) {
+        if !(host_os == "linux" || host_os == "macos" || host_os.ends_with("bsd")) {
             return; // `cc` panics on a CARGO_CFG_TARGET_OS contradicting TARGET
         }
         let Some(host) = host_triple() else {
