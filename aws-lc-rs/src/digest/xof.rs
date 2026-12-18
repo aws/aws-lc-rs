@@ -88,7 +88,7 @@ derive_debug_via_id!(XofAlgorithm);
 /// # Examples
 ///
 /// ```
-/// use aws_lc_rs::{test, unstable::digest};
+/// use aws_lc_rs::{digest, test};
 ///
 /// let expected_hex = "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f";
 /// let expected: Vec<u8> = test::from_hex(expected_hex).unwrap();
@@ -100,9 +100,9 @@ derive_debug_via_id!(XofAlgorithm);
 ///
 /// # Panics
 /// Panics if the underlying AWS-LC calls fail, which is not expected in practice.
-//
-// # FIPS
-// Approved when `output` is non-empty.
+///
+/// # FIPS
+/// AWS-LC sets the FIPS service indicator only when `output` is non-empty.
 #[inline]
 pub fn xof(algorithm: &'static XofAlgorithm, data: &[u8], output: &mut [u8]) {
     let mut ctx = XofContext::new(algorithm);
@@ -120,7 +120,7 @@ pub fn xof(algorithm: &'static XofAlgorithm, data: &[u8], output: &mut [u8]) {
 /// # Examples
 ///
 /// ```
-/// use aws_lc_rs::unstable::digest;
+/// use aws_lc_rs::digest;
 ///
 /// let mut one_shot = [0u8; 64];
 /// digest::xof(&digest::SHAKE128, b"hello, world", &mut one_shot);
@@ -194,9 +194,9 @@ impl XofContext {
     ///
     /// # Panics
     /// Panics if the output cannot be produced, which is not expected in practice.
-    //
-    // # FIPS
-    // Approved when `output` is non-empty.
+    ///
+    /// # FIPS
+    /// AWS-LC sets the FIPS service indicator only when `output` is non-empty.
     #[inline]
     pub fn finish(self, output: &mut [u8]) {
         Self::try_finish(self, output).expect("EVP_DigestFinalXOF failed");
@@ -220,9 +220,7 @@ impl XofContext {
     /// incrementally.
     ///
     /// `into_reader` consumes the context so no more input can be absorbed.
-    //
-    // # FIPS
-    // See `XofReader::squeeze`. Use `finish` when an approved service is required.
+    /// If you need the FIPS service indicator, use [`Self::finish`] with non-empty output instead.
     #[inline]
     #[must_use]
     pub fn into_reader(self) -> XofReader {
@@ -264,9 +262,10 @@ impl XofReader {
     ///
     /// # Panics
     /// Panics if the output cannot be produced, which is not expected in practice.
-    //
-    // # FIPS
-    // Not approved: AWS-LC does not set the service indicator for incremental squeezing.
+    ///
+    /// # FIPS
+    /// AWS-LC does not set the FIPS service indicator for incremental squeezing. Use
+    /// [`XofContext::finish`] or [`xof`] with non-empty output if you need an approved service.
     #[inline]
     pub fn squeeze(&mut self, output: &mut [u8]) {
         Self::try_squeeze(self, output).expect("EVP_DigestSqueeze failed");

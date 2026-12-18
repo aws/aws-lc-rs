@@ -495,11 +495,8 @@ fn digest_test_fmt() {
     );
 }
 
-#[cfg(feature = "unstable")]
 mod xof {
-    use aws_lc_rs::unstable::digest::{
-        xof, XofAlgorithm, XofContext, XofReader, SHAKE128, SHAKE256,
-    };
+    use aws_lc_rs::digest::{xof, XofAlgorithm, XofContext, XofReader, SHAKE128, SHAKE256};
     use aws_lc_rs::{test, test_file};
 
     const ALGORITHMS: [&XofAlgorithm; 2] = [&SHAKE128, &SHAKE256];

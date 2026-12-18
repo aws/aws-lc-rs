@@ -42,10 +42,9 @@ digest_api!(sha3_256, &SHA3_256, FipsServiceStatus::Approved);
 digest_api!(sha3_384, &SHA3_384, FipsServiceStatus::Approved);
 digest_api!(sha3_512, &SHA3_512, FipsServiceStatus::Approved);
 
-#[cfg(feature = "unstable")]
 mod xof {
+    use crate::digest::{xof, XofAlgorithm, XofContext, SHAKE128, SHAKE256};
     use crate::fips::{assert_fips_status_indicator, FipsServiceStatus};
-    use crate::unstable::digest::{xof, XofAlgorithm, XofContext, SHAKE128, SHAKE256};
 
     use super::TEST_MESSAGE;
 

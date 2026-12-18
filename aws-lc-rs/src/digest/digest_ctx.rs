@@ -18,8 +18,10 @@ impl DigestContext {
     }
 
     /// Initializes a context for the given `EVP_MD`, such as an extendable-output function
-    /// that has no corresponding [`Algorithm`].
-    pub(crate) fn new_with_md(evp_md_type: &ConstPointer<'_, EVP_MD>) -> Result<Self, Unspecified> {
+    /// that has no corresponding [`Algorithm`]. AWS-LC retains the descriptor pointer in the context.
+    pub(crate) fn new_with_md(
+        evp_md_type: &ConstPointer<'static, EVP_MD>,
+    ) -> Result<Self, Unspecified> {
         let mut dc = Self::new_uninit();
         unsafe {
             if 1 != EVP_DigestInit_ex(dc.as_mut_ptr(), evp_md_type.as_const_ptr(), null_mut()) {
