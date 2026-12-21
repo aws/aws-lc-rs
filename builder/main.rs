@@ -597,6 +597,10 @@ fn target_arch() -> String {
     cargo_env("CARGO_CFG_TARGET_ARCH")
 }
 
+fn target_endian() -> String {
+    cargo_env("CARGO_CFG_TARGET_ENDIAN")
+}
+
 #[allow(unused)]
 fn target_env() -> String {
     cargo_env("CARGO_CFG_TARGET_ENV")
