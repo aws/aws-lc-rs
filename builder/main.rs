@@ -1824,6 +1824,8 @@ const PRELUDE: &str = r"
 )]
 ";
 
+const OPAQUE_FILE_BINDING: &str = include_str!("../sys-common/src/opaque_file.rs");
+
 fn invoke_external_bindgen(
     manifest_dir: &Path,
     prefix: &Option<String>,
@@ -1866,37 +1868,11 @@ fn invoke_external_bindgen(
         bindgen_params.extend(vec!["--prefix-link-name", sym_prefix.as_str()]);
     }
 
-    // These flags needs to be kept in sync with the setup in bindgen::prepare_bindings_builder
-    // If `bindgen-cli` makes backwards incompatible changes, we will update the parameters below
-    // to conform with the most recent release. We will guide consumers to likewise use the
-    // latest version of bindgen-cli.
-    bindgen_params.extend(vec![
-        "--allowlist-file",
-        r".*(/|\\)openssl((/|\\)[^/\\]+)+\.h",
-        "--allowlist-file",
-        r".*(/|\\)rust_wrapper\.h",
-        "--rustified-enum",
-        r"point_conversion_form_t",
-        "--default-macro-constant-type",
-        r"signed",
-        "--with-derive-default",
-        "--with-derive-partialeq",
-        "--with-derive-eq",
-        "--raw-line",
-        COPYRIGHT,
-        "--generate",
-        "functions,types,vars,methods,constructors,destructors",
+    bindgen_params.extend(external_bindgen_args(
         header.as_str(),
-        "--rust-target",
-        r"1.70",
-        "--output",
         gen_bindings_path.to_str().unwrap(),
-        "--formatter",
-        r"rustfmt",
-    ]);
-    if !options.disable_prelude {
-        bindgen_params.extend(["--raw-line", PRELUDE]);
-    }
+        options.disable_prelude,
+    ));
     bindgen_params.push("--");
 
     for x in &clang_args {
@@ -1922,6 +1898,50 @@ fn invoke_external_bindgen(
     std::fs::write(gen_bindings_path, strip_binding_link_prefixes(&bindings))
         .map_err(|err| format!("Unable to write normalized bindings: {err}"))?;
     Ok(())
+}
+
+// Keep the CLI configuration in sync with sys_bindgen::prepare_bindings_builder.
+fn external_bindgen_args<'a>(
+    header: &'a str,
+    output: &'a str,
+    disable_prelude: bool,
+) -> Vec<&'a str> {
+    let mut args = vec![
+        "--allowlist-file",
+        r".*(/|\\)openssl((/|\\)[^/\\]+)+\.h",
+        "--allowlist-file",
+        r".*(/|\\)rust_wrapper\.h",
+        "--rustified-enum",
+        r"point_conversion_form_t",
+        "--default-macro-constant-type",
+        r"signed",
+        "--with-derive-default",
+        "--with-derive-partialeq",
+        "--with-derive-eq",
+        "--raw-line",
+        COPYRIGHT,
+        "--generate",
+        "functions,types,vars,methods,constructors,destructors",
+        header,
+        "--rust-target",
+        r"1.70",
+        "--output",
+        output,
+        "--formatter",
+        r"rustfmt",
+    ];
+    if !disable_prelude {
+        args.extend(["--raw-line", PRELUDE]);
+    }
+    args.extend([
+        "--blocklist-type",
+        "FILE",
+        "--opaque-type",
+        "FILE",
+        "--raw-line",
+        OPAQUE_FILE_BINDING,
+    ]);
+    args
 }
 
 fn add_header_include_path(args: &mut Vec<String>, path: String) {
