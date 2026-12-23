@@ -41,3 +41,48 @@ digest_api!(sha512_256, &SHA512_256, FipsServiceStatus::Approved);
 digest_api!(sha3_256, &SHA3_256, FipsServiceStatus::Approved);
 digest_api!(sha3_384, &SHA3_384, FipsServiceStatus::Approved);
 digest_api!(sha3_512, &SHA3_512, FipsServiceStatus::Approved);
+
+mod xof {
+    use crate::digest::{xof, XofAlgorithm, XofContext, SHAKE128, SHAKE256};
+    use crate::fips::{assert_fips_status_indicator, FipsServiceStatus};
+
+    use super::TEST_MESSAGE;
+
+    fn xof_api(algorithm: &'static XofAlgorithm) {
+        let mut out = [0u8; 64];
+
+        // `xof` finalizes with `EVP_DigestFinalXOF`, which sets the service indicator.
+        assert_fips_status_indicator!(
+            xof(algorithm, TEST_MESSAGE.as_bytes(), &mut out),
+            FipsServiceStatus::Approved
+        );
+
+        let mut ctx =
+            assert_fips_status_indicator!(XofContext::new(algorithm), FipsServiceStatus::Unset);
+        assert_fips_status_indicator!(
+            ctx.update(TEST_MESSAGE.as_bytes()),
+            FipsServiceStatus::Unset
+        );
+        let reader_ctx = ctx.clone();
+        let empty_ctx = ctx.clone();
+        assert_fips_status_indicator!(ctx.finish(&mut out), FipsServiceStatus::Approved);
+
+        // AWS-LC does not set the service indicator for an empty output.
+        assert_fips_status_indicator!(empty_ctx.finish(&mut []), FipsServiceStatus::NonApproved);
+
+        // AWS-LC does not set the service indicator for incremental squeezing.
+        let mut reader =
+            assert_fips_status_indicator!(reader_ctx.into_reader(), FipsServiceStatus::Unset);
+        assert_fips_status_indicator!(reader.squeeze(&mut out), FipsServiceStatus::NonApproved);
+    }
+
+    #[test]
+    fn shake128_api() {
+        xof_api(&SHAKE128);
+    }
+
+    #[test]
+    fn shake256_api() {
+        xof_api(&SHAKE256);
+    }
+}

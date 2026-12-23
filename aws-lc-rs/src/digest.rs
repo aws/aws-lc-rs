@@ -3,11 +3,16 @@
 // Modifications copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
-//! SHA-2, SHA-3 and the legacy SHA-1 digest algorithms.
+//! SHA-2, SHA-3 and the legacy SHA-1 digest algorithms, and the SHAKE
+//! extendable-output functions.
 //!
 //! If all the data is available in a single contiguous slice then the `digest`
 //! function should be used. Otherwise, the digest can be calculated in
 //! multiple steps using `Context`.
+//!
+//! [`SHAKE128`] and [`SHAKE256`] have no fixed output length; the caller chooses
+//! it through the length of the output buffer. They are used with [`xof`] and
+//! [`XofContext`] in the same way.
 
 //! # Example
 //!
@@ -26,6 +31,34 @@
 //!
 //! assert_eq!(&one_shot.as_ref(), &multi_part.as_ref());
 //! ```
+//!
+//! # SHAKE Example
+//!
+//! Both paths below produce the same bytes. With the `fips` feature, only [`xof`]
+//! and [`XofContext::finish`] with non-empty output set the FIPS service indicator;
+//! [`XofReader::squeeze`] does not.
+//!
+//! ```
+//! use aws_lc_rs::digest;
+//!
+//! // Using `digest::xof`
+//! let mut one_shot = [0u8; 64];
+//! digest::xof(&digest::SHAKE256, b"hello, world", &mut one_shot);
+//!
+//! // Using `digest::XofContext`, squeezing the output in pieces
+//! let mut ctx = digest::XofContext::new(&digest::SHAKE256);
+//! ctx.update(b"hello");
+//! ctx.update(b", ");
+//! ctx.update(b"world");
+//! let mut reader = ctx.into_reader();
+//! let mut first = [0u8; 32];
+//! let mut second = [0u8; 32];
+//! reader.squeeze(&mut first);
+//! reader.squeeze(&mut second);
+//!
+//! assert_eq!(&one_shot[..32], &first);
+//! assert_eq!(&one_shot[32..], &second);
+//! ```
 
 #![allow(non_snake_case)]
 use crate::fips::indicator_check;
@@ -35,6 +68,7 @@ pub(crate) mod digest_ctx;
 // `pub(crate)` so `unstable::digest` and `test.rs` can reach Keccak-256; outside the
 // crate, only the items re-exported below are public.
 pub(crate) mod sha;
+mod xof;
 #[cfg(all(not(feature = "fips"), feature = "unstable"))]
 use crate::aws_lc::EVP_keccak256;
 use crate::aws_lc::{
@@ -54,6 +88,7 @@ pub use sha::{
     SHA256_OUTPUT_LEN, SHA384, SHA384_OUTPUT_LEN, SHA3_256, SHA3_384, SHA3_512, SHA512, SHA512_256,
     SHA512_256_OUTPUT_LEN, SHA512_OUTPUT_LEN,
 };
+pub use xof::{xof, XofAlgorithm, XofContext, XofReader, SHAKE128, SHAKE256};
 
 /// A context for multi-step (Init-Update-Finish) digest calculations.
 //
@@ -364,20 +399,22 @@ impl Eq for Algorithm {}
 
 derive_debug_via_id!(Algorithm);
 
-/// The maximum block length ([`Algorithm::block_len`]) of all the algorithms
-/// in this module.
+/// The maximum block length of the SHA-1 and SHA-2 algorithms, in bytes.
+///
+/// This legacy constant is not an upper bound for SHA-3 or SHAKE. Use
+/// [`Algorithm::block_len`] or [`XofAlgorithm::block_len`] for the selected algorithm.
 pub const MAX_BLOCK_LEN: usize = 1024 / 8;
 
 /// The maximum output length ([`Algorithm::output_len`]) of all the
-/// algorithms in this module.
+/// [`Algorithm`]s in this module.
 pub const MAX_OUTPUT_LEN: usize = 512 / 8;
 
 /// The maximum chaining length ([`Algorithm::chaining_len`]) of all the
-/// algorithms in this module.
+/// [`Algorithm`]s in this module.
 pub const MAX_CHAINING_LEN: usize = MAX_OUTPUT_LEN;
 
 /// Match digest types for `EVP_MD` functions.
-pub(crate) fn match_digest_type(algorithm_id: &AlgorithmID) -> ConstPointer<'_, EVP_MD> {
+pub(crate) fn match_digest_type(algorithm_id: &AlgorithmID) -> ConstPointer<'static, EVP_MD> {
     unsafe {
         ConstPointer::new_static(match algorithm_id {
             AlgorithmID::SHA1 => EVP_sha1(),
