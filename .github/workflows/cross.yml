@@ -61,6 +61,7 @@ jobs:
           - [ powerpc64le-unknown-linux-gnu, 1, 0, 1]
           - [ riscv64gc-unknown-linux-gnu, 0, 0, 1]
           - [ s390x-unknown-linux-gnu, 0, 0, 1]
+          - [ x86_64-linux-android, 0, 0, 1]
           - [ x86_64-pc-windows-gnu, 0, 0, 1] # Requires release build. See: https://github.com/rust-lang/rust/issues/139380
           - [ wasm32-unknown-emscripten, 0, 0, 0]
           - [ x86_64-unknown-illumos, 0, 0, 1]
@@ -84,7 +85,8 @@ jobs:
             rustup toolchain install nightly --profile minimal --component rust-src --no-self-update
             rustup default nightly
           fi
-      - if: ${{ !startsWith(matrix.target[0], 'x86_64') }}
+      # Skip slow tests under emulation. Cross runs Android binaries in QEMU, even on x86_64.
+      - if: ${{ !startsWith(matrix.target[0], 'x86_64') || contains(matrix.target[0], 'android') }}
         run: |
           echo 'AWS_LC_RS_DISABLE_SLOW_TESTS=1' >> "$GITHUB_ENV"
       - if: ${{ matrix.target[0] == 'x86_64-unknown-illumos' }}
