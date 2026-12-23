@@ -251,25 +251,37 @@ impl CcBuilder {
             build_options.push(BuildOption::define("_DARWIN_C_SOURCE", "1"));
         }
 
-        if !is_cl_like && !matches!(cargo_env("OPT_LEVEL").as_str(), "0" | "1" | "2") {
+        if !is_cl_like {
             let path_str = if do_quote_paths {
                 format!("\"{}\"", self.manifest_dir.display())
             } else {
                 format!("{}", self.manifest_dir.display())
             };
 
-            let flag = format!("-ffile-prefix-map={path_str}=");
-            if let Ok(true) = cc_build.is_flag_supported(&flag) {
-                emit_warning(format!("Using flag: {flag}"));
-                build_options.push(BuildOption::flag(&flag));
-            } else {
-                emit_warning(
-                    "NOTICE: Build environment source paths might be visible in release binary.",
-                );
-                let flag = format!("-fdebug-prefix-map={path_str}=");
+            if matches!(cargo_env("OPT_LEVEL").as_str(), "0" | "1" | "2") {
+                // Builds below opt-level 3 keep the real source paths in their debug info, but
+                // `__FILE__` (used by AWS-LC's error reporting and assertions) must not embed the
+                // build directory in the binary. `-fmacro-prefix-map` only rewrites `__FILE__`
+                // and `__BASE_FILE__`, so debug info is unaffected.
+                let flag = format!("-fmacro-prefix-map={path_str}=");
                 if let Ok(true) = cc_build.is_flag_supported(&flag) {
                     emit_warning(format!("Using flag: {flag}"));
                     build_options.push(BuildOption::flag(&flag));
+                }
+            } else {
+                let flag = format!("-ffile-prefix-map={path_str}=");
+                if let Ok(true) = cc_build.is_flag_supported(&flag) {
+                    emit_warning(format!("Using flag: {flag}"));
+                    build_options.push(BuildOption::flag(&flag));
+                } else {
+                    emit_warning(
+                        "NOTICE: Build environment source paths might be visible in release binary.",
+                    );
+                    let flag = format!("-fdebug-prefix-map={path_str}=");
+                    if let Ok(true) = cc_build.is_flag_supported(&flag) {
+                        emit_warning(format!("Using flag: {flag}"));
+                        build_options.push(BuildOption::flag(&flag));
+                    }
                 }
             }
         }
@@ -1382,6 +1394,66 @@ mod tests {
             )),
             "GCC must keep the assembler flag when user CFLAGS/CPPFLAGS enable LTO"
         );
+    }
+
+    // Regression test for https://github.com/aws/aws-lc-rs/issues/1373: below opt-level 3 the
+    // debug-info prefix maps are withheld so debuggers keep real paths, but `__FILE__` must
+    // still not embed the build directory.
+    #[test]
+    fn test_macro_prefix_map_below_opt_level_3() {
+        let host_os = std::env::consts::OS;
+        if !(host_os == "linux" || host_os == "macos" || host_os.ends_with("bsd")) {
+            return; // `cc` panics on a CARGO_CFG_TARGET_OS contradicting TARGET
+        }
+        let Some(host) = host_triple() else {
+            return;
+        };
+        let _lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let temp_out = tempfile::tempdir().unwrap();
+        let manifest_dir = PathBuf::from("/tmp/aws-lc-sys");
+        for (opt_level, below_3) in [
+            ("0", true),
+            ("1", true),
+            ("2", true),
+            ("3", false),
+            ("s", false),
+            ("z", false),
+        ] {
+            let _guards = [
+                EnvGuard::new("OUT_DIR", temp_out.path()),
+                EnvGuard::new("TARGET", &host),
+                EnvGuard::new("HOST", &host),
+                EnvGuard::new("CARGO_CFG_TARGET_OS", host_os),
+                EnvGuard::new("CARGO_CFG_TARGET_ARCH", std::env::consts::ARCH),
+                EnvGuard::new("OPT_LEVEL", opt_level),
+            ];
+            let builder = CcBuilder::new(
+                manifest_dir.clone(),
+                temp_out.path().to_path_buf(),
+                None,
+                OutputLibType::Static,
+            );
+            let (is_cl_like, options) =
+                builder.collect_universal_build_options(&cc::Build::new(), false);
+            if is_cl_like {
+                return;
+            }
+            let has_flag = |prefix: &str| {
+                options
+                    .iter()
+                    .any(|o| matches!(o, BuildOption::FLAG(f) if f.starts_with(prefix)))
+            };
+            assert_eq!(
+                has_flag("-fmacro-prefix-map=/tmp/aws-lc-sys="),
+                below_3,
+                "opt-level {opt_level}: {options:?}"
+            );
+            assert_eq!(
+                has_flag("-ffile-prefix-map=/tmp/aws-lc-sys="),
+                !below_3,
+                "opt-level {opt_level}: {options:?}"
+            );
+        }
     }
 
     // Guards #1205 and #1328: an optimization flag in ANY CFLAGS/CPPFLAGS variant
