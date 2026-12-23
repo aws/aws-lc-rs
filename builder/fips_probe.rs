@@ -3,8 +3,8 @@
 
 use crate::system_library::ResolvedLib;
 use crate::{
-    compiler_is_cl_like, emit_warning, execute_command, is_cross_compiling, is_lto_flag, out_dir,
-    target, target_os, OutputLibType,
+    compiler_is_cl_like, emit_rerun_if_changed, emit_warning, execute_command, is_cross_compiling,
+    is_lto_flag, out_dir, target, target_os, OutputLibType,
 };
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -102,7 +102,7 @@ pub(crate) fn compile_fips_probe(
             probe_src.display()
         ));
     }
-    println!("cargo:rerun-if-changed={}", probe_src.display());
+    emit_rerun_if_changed(manifest_dir, &probe_src);
 
     let exec_path = out_dir().join(if target_os() == "windows" {
         "aws_lc_fips_link_probe.exe"

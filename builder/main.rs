@@ -536,6 +536,22 @@ pub(crate) fn emit_rustc_cfg(cfg: &str) {
     println!("cargo:rustc-cfg={cfg}");
 }
 
+/// The path to print in `rerun-if-changed`. Files inside the crate are made
+/// relative, which Cargo resolves against the package root. On Windows
+/// `manifest_dir` is in 8.3 short form, and short names are not stable: after a
+/// CI cache restore the same one can point at a different directory, which makes
+/// Cargo rebuild on every run.
+fn rerun_if_changed_path<'a>(manifest_dir: &Path, path: &'a Path) -> &'a Path {
+    path.strip_prefix(manifest_dir).unwrap_or(path)
+}
+
+pub(crate) fn emit_rerun_if_changed(manifest_dir: &Path, path: &Path) {
+    println!(
+        "cargo:rerun-if-changed={}",
+        rerun_if_changed_path(manifest_dir, path).display()
+    );
+}
+
 fn emit_warning<T: AsRef<str>>(message: T) {
     println!("cargo:warning={}", message.as_ref());
 }
@@ -568,7 +584,7 @@ fn emit_bindings_metadata(manifest_dir: &Path) {
             .join(format!("{}.rs", target_platform_prefix("crypto")));
         // Watch binding inputs, not files written by this build script.
         if !is_pregenerating_bindings() {
-            println!("cargo:rerun-if-changed={}", bindings.display());
+            emit_rerun_if_changed(manifest_dir, &bindings);
         }
         bindings
     };
@@ -1455,7 +1471,7 @@ pub(crate) fn link_fips_runtime_check(
             source.display()
         ));
     }
-    println!("cargo:rerun-if-changed={}", source.display());
+    emit_rerun_if_changed(manifest_dir, &source);
 
     let mut cc_build = cc::Build::default();
     cc_build
@@ -1980,6 +1996,19 @@ const COPYRIGHT: &str = r"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rerun_if_changed_paths_in_the_crate_are_relative() {
+        let manifest_dir = Path::new("crate-dir");
+        let inside = manifest_dir.join("src").join("bindings.rs");
+        assert_eq!(
+            rerun_if_changed_path(manifest_dir, &inside),
+            Path::new("src").join("bindings.rs")
+        );
+
+        let outside = Path::new("elsewhere").join("libcrypto.a");
+        assert_eq!(rerun_if_changed_path(manifest_dir, &outside), outside);
+    }
 
     #[test]
     fn no_asm_is_allowed_only_for_unoptimized_or_size_optimized_builds() {

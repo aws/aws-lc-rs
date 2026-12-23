@@ -12,9 +12,9 @@
 
 use crate::fips_probe::verify_fips_install;
 use crate::{
-    copy_writable, crate_env_var_name, emit_warning, is_fips_build, is_fips_crate,
-    is_static_library, is_unstable, link_fips_runtime_check, out_dir, target_env, target_os,
-    use_out_dir_bindings, Builder, OutputLibType,
+    copy_writable, crate_env_var_name, emit_rerun_if_changed, emit_warning, is_fips_build,
+    is_fips_crate, is_static_library, is_unstable, link_fips_runtime_check, out_dir, target_env,
+    target_os, use_out_dir_bindings, Builder, OutputLibType,
 };
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -406,7 +406,7 @@ impl SystemLib {
         let include_dir = &self.layout.include_dir;
 
         copy_writable(&bindings, &out_dir().join("bindings.rs"))?;
-        println!("cargo:rerun-if-changed={}", bindings.display());
+        emit_rerun_if_changed(&self.manifest_dir, &bindings);
         emit_warning(format!(
             "Using pre-generated bindings from: {}",
             bindings.display()
