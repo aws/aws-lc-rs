@@ -128,6 +128,17 @@
 //! Be aware that [features are additive](https://doc.rust-lang.org/cargo/reference/features.html#feature-unification);
 //! by enabling this feature, it is enabled for all crates within the same build.
 //!
+//! #### native-link
+//!
+//! For crates whose C code links AWS-LC's libcrypto through this crate, using the `DEP_AWS_LC_RS_*`
+//! variables that Cargo passes to the build scripts of direct dependents. This feature guarantees that
+//! libcrypto provides all of AWS-LC's functions. Without it, C code should only rely on the functions
+//! that *aws-lc-rs* itself uses; a future release may leave out the rest. It does not change the Rust API.
+//!
+//! This feature enables `aws-lc-sys?/all-bindings`. On platforms *without* pre-generated bindings for
+//! the selected target, `bindgen` is invoked at build time, which requires `libclang` to be installed in
+//! the build environment.
+//!
 //! #### dev-tests-only
 //!
 //! Enables the `rand::unsealed` module, which re-exports the normally sealed `SecureRandom` trait.
