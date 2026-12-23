@@ -40,6 +40,9 @@ unstable = ["aws-lc-sys?/unstable"]
 prebuilt-nasm = ["aws-lc-sys?/prebuilt-nasm"]
 dev-tests-only = []
 legacy-des = ["aws-lc-sys?/all-bindings"]
+# For dependents whose C code links libcrypto through this crate's build metadata
+# and calls functions that aws-lc-rs does not use.
+native-link = ["aws-lc-sys?/all-bindings"]
 
 # require non-FIPS
 non-fips = ["aws-lc-sys"]

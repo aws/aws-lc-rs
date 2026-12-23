@@ -34,6 +34,9 @@ example when a pre-installed AWS-LC (`AWS_LC_FIPS_SYS_SYSTEM_DIR`) may predate
 it. The file is bindgen output whose formatting is not guaranteed: a
 declaration is written `fn NAME(` when formatted and `fn NAME (` when not.
 
+`libcrypto_full` is always `1`: the libcrypto defines every AWS-LC symbol. It is
+exported for build scripts that also support `aws-lc-sys`, where it can be `0`.
+
 On Windows, `libcrypto_path` and `libssl_path` refer to the link-time artifact
 -- for dynamic builds this is the import library (`*.lib` for MSVC,
 `lib*.dll.a` for MinGW), not the runtime DLL. For builds from source the DLL is
