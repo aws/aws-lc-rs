@@ -392,6 +392,14 @@ impl CmakeBuilder {
                     cmake_cfg.define("CMAKE_OSX_SYSROOT", "appletvos");
                 }
             }
+            if target_os().trim() == "visionos" {
+                cmake_cfg.define("CMAKE_SYSTEM_NAME", "visionOS");
+                if effective_target().ends_with("-visionos-sim") || target_arch() == "x86_64" {
+                    cmake_cfg.define("CMAKE_OSX_SYSROOT", "xrsimulator");
+                } else {
+                    cmake_cfg.define("CMAKE_OSX_SYSROOT", "xros");
+                }
+            }
         }
 
         if target_os() == "android" {

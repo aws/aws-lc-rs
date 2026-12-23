@@ -100,6 +100,7 @@ See our [CI workflow configuration](https://github.com/aws/aws-lc-rs/blob/main/.
 | `aarch64-apple-ios`       | ✓     | ✓     |       |
 | `aarch64-apple-ios-sim`   | ✓     | ✓     |       |
 | `aarch64-apple-tvos-sim` ¹| ✓     | ✓     |       |
+| `aarch64-apple-visionos-sim` ¹| ✓     | ✓     |       |
 | `x86_64-apple-darwin`     | ✓     | ✓     | ✓     |
 | `x86_64-apple-ios`        | ✓     |       |       |
 
