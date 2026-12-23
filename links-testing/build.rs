@@ -34,10 +34,14 @@ fn build_and_link(links: &str, target_name: &str) {
     let links = links.to_uppercase();
 
     // ensure that the include path is exported and set up correctly
-    cc::Build::new()
+    let mut build = cc::Build::new();
+    build
         .include(env(format!("DEP_{links}_INCLUDE")))
-        .file("src/testing.c")
-        .compile(&format!("testing_{target_name}"));
+        .file("src/testing.c");
+    if cfg!(feature = "aws-lc-rs-native-link") {
+        build.define("LINKS_TESTING_NATIVE_LINK", None);
+    }
+    build.compile(&format!("testing_{target_name}"));
 
     // make sure the root was exported
     let root = env(format!("DEP_{links}_ROOT"));
