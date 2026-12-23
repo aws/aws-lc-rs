@@ -22,8 +22,8 @@ use crate::{
     cargo_env, compiler_is_cl_like, emit_warning, env_var_to_bool, execute_command,
     export_crate_overrides, find_clang_cl, is_cross_compiling, is_link_whole_archive, is_no_asm,
     is_small, out_dir, requested_c_std, set_env_for_target, should_build_jitter_entropy, target,
-    target_arch, target_env, target_is_msvc, target_os, target_vendor, use_prebuilt_nasm,
-    CStdRequested, EnvGuard, OutputLibType,
+    target_arch, target_endian, target_env, target_is_msvc, target_os, target_vendor,
+    use_prebuilt_nasm, CStdRequested, EnvGuard, OutputLibType,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -78,7 +78,7 @@ fn identify_sources() -> Vec<&'static str> {
         source_files.append(&mut Vec::from(linux_arm::CRYPTO_LIBRARY));
     } else if target_arch() == "x86" {
         source_files.append(&mut Vec::from(linux_x86::CRYPTO_LIBRARY));
-    } else if target_arch() == "powerpc64" {
+    } else if target_arch() == "powerpc64" && target_endian() == "little" {
         source_files.append(&mut Vec::from(linux_ppc64le::CRYPTO_LIBRARY));
     } else {
         target_specific_source_found = false;
@@ -1187,6 +1187,24 @@ mod tests {
         assert!(!with_target_env("gnu", target_is_msvc));
         assert!(!with_target_env("musl", target_is_msvc));
         assert!(!with_target_env("", target_is_msvc));
+    }
+
+    // The PowerPC assembly is ELFv2 and little-endian only.
+    #[test]
+    fn test_identify_sources_powerpc64_endianness() {
+        let _lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let _os = EnvGuard::new("CARGO_CFG_TARGET_OS", "linux");
+        let _vendor = EnvGuard::new("CARGO_CFG_TARGET_VENDOR", "unknown");
+        let _arch = EnvGuard::new("CARGO_CFG_TARGET_ARCH", "powerpc64");
+        let has_ppc64le_sources = |endian| {
+            let _endian = EnvGuard::new("CARGO_CFG_TARGET_ENDIAN", endian);
+            let sources = identify_sources();
+            linux_ppc64le::CRYPTO_LIBRARY
+                .iter()
+                .any(|source| sources.contains(source))
+        };
+        assert!(has_ppc64le_sources("little"));
+        assert!(!has_ppc64le_sources("big"));
     }
 
     // GCC bug 95189 affected the 9.0-9.3 and 10.0-10.1 releases; it was fixed in
