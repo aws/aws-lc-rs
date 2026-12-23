@@ -34,7 +34,7 @@ impl ParseCallbacks for StripPrefixCallback {
     }
 }
 
-const ALLOWED_HEADERS: [&str; 31] = [
+const ALLOWED_HEADERS: [&str; 32] = [
     "aead.h",
     "aes.h",
     "base.h",
@@ -55,6 +55,7 @@ const ALLOWED_HEADERS: [&str; 31] = [
     "ecdsa.h",
     "err.h",
     "evp.h",
+    r"experimental(/|\\)kem_deterministic_api.h",
     "hkdf.h",
     "hmac.h",
     "is_awslc.h",
