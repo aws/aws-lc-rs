@@ -85,12 +85,13 @@ mod system_library;
 
 pub(crate) struct EnvGuard {
     key: String,
-    original_value: Option<String>,
+    // `OsString`, not `String`: a non-UTF8 original must be restored, not dropped.
+    original_value: Option<OsString>,
 }
 
 impl EnvGuard {
     fn new<T: AsRef<OsStr>>(key: &str, new_value: T) -> Self {
-        let original_value = env::var(key).ok();
+        let original_value = env::var_os(key);
         env::set_var(key, new_value);
         Self {
             key: key.to_string(),
@@ -99,7 +100,7 @@ impl EnvGuard {
     }
 
     fn remove(key: &str) -> Self {
-        let original_value = env::var(key).ok();
+        let original_value = env::var_os(key);
         env::remove_var(key);
         Self {
             key: key.to_string(),
@@ -2049,6 +2050,33 @@ mod tests {
             b"header"
         );
         assert_eq!(std::fs::read(output.join("linked.h")).unwrap(), b"header");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn env_guard_restores_non_utf8_original_value() {
+        use std::os::unix::ffi::OsStrExt;
+        let _lock = ENV_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = "AWS_LC_SYS_TEST_NON_UTF8_ORIGINAL";
+        // Latin-1 `caf\xe9` is not valid UTF-8, so `env::var` would report it as absent.
+        let original = OsStr::from_bytes(b"caf\xe9");
+        env::set_var(key, original);
+
+        {
+            let _guard = EnvGuard::new(key, "replaced");
+            assert_eq!(env::var_os(key).as_deref(), Some(OsStr::new("replaced")));
+        }
+        assert_eq!(env::var_os(key).as_deref(), Some(original));
+
+        {
+            let _guard = EnvGuard::remove(key);
+            assert_eq!(env::var_os(key), None);
+        }
+        assert_eq!(env::var_os(key).as_deref(), Some(original));
+
+        env::remove_var(key);
     }
 
     #[test]
