@@ -880,6 +880,15 @@ fn get_builder(prefix: &Option<String>, manifest_dir: &Path, out_dir: &Path) -> 
     };
 
     if let Some(val) = is_cmake_builder() {
+        // Only the CMake builder applies sanitizers; honoring CMAKE_BUILDER=0 here
+        // would silently build the C library uninstrumented.
+        assert!(
+            val || !sanitizer_requested(),
+            "{cmake_builder}=0 selects the cc builder, which cannot apply a sanitizer. \
+             Unset it, or drop the `asan` feature / {sanitizer} variable.",
+            cmake_builder = crate_env_var_name("CMAKE_BUILDER"),
+            sanitizer = crate_env_var_name("SANITIZER"),
+        );
         let builder: Box<dyn Builder> = if val {
             cmake_builder_builder()
         } else {
@@ -887,7 +896,7 @@ fn get_builder(prefix: &Option<String>, manifest_dir: &Path, out_dir: &Path) -> 
         };
         builder.check_dependencies().unwrap();
         return builder;
-    } else if is_no_asm() || sanitizer().is_some() {
+    } else if is_no_asm() || sanitizer_requested() {
         let builder = cmake_builder_builder();
         builder.check_dependencies().unwrap();
         return builder;
@@ -1091,6 +1100,13 @@ pub(crate) fn is_small() -> bool {
 #[allow(static_mut_refs)]
 fn sanitizer() -> Option<String> {
     unsafe { SYS_SANITIZER.clone() }
+}
+
+/// Whether a sanitizer build was requested, through either the `asan` feature or the
+/// `<crate>_SANITIZER` variable. The cc builder has no sanitizer support, so either form
+/// must select the `CMake` builder (which resolves the two in `configure_sanitizer`).
+fn sanitizer_requested() -> bool {
+    cfg!(feature = "asan") || sanitizer().is_some()
 }
 
 fn is_cmake_builder() -> Option<bool> {
