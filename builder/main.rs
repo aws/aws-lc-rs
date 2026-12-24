@@ -85,12 +85,13 @@ mod system_library;
 
 pub(crate) struct EnvGuard {
     key: String,
-    original_value: Option<String>,
+    // `OsString`, not `String`: a non-UTF8 original must be restored, not dropped.
+    original_value: Option<OsString>,
 }
 
 impl EnvGuard {
     fn new<T: AsRef<OsStr>>(key: &str, new_value: T) -> Self {
-        let original_value = env::var(key).ok();
+        let original_value = env::var_os(key);
         env::set_var(key, new_value);
         Self {
             key: key.to_string(),
@@ -99,7 +100,7 @@ impl EnvGuard {
     }
 
     fn remove(key: &str) -> Self {
-        let original_value = env::var(key).ok();
+        let original_value = env::var_os(key);
         env::remove_var(key);
         Self {
             key: key.to_string(),
@@ -880,6 +881,15 @@ fn get_builder(prefix: &Option<String>, manifest_dir: &Path, out_dir: &Path) -> 
     };
 
     if let Some(val) = is_cmake_builder() {
+        // Only the CMake builder applies sanitizers; honoring CMAKE_BUILDER=0 here
+        // would silently build the C library uninstrumented.
+        assert!(
+            val || !sanitizer_requested(),
+            "{cmake_builder}=0 selects the cc builder, which cannot apply a sanitizer. \
+             Unset it, or drop the `asan` feature / {sanitizer} variable.",
+            cmake_builder = crate_env_var_name("CMAKE_BUILDER"),
+            sanitizer = crate_env_var_name("SANITIZER"),
+        );
         let builder: Box<dyn Builder> = if val {
             cmake_builder_builder()
         } else {
@@ -887,7 +897,7 @@ fn get_builder(prefix: &Option<String>, manifest_dir: &Path, out_dir: &Path) -> 
         };
         builder.check_dependencies().unwrap();
         return builder;
-    } else if is_no_asm() || sanitizer().is_some() {
+    } else if is_no_asm() || sanitizer_requested() {
         let builder = cmake_builder_builder();
         builder.check_dependencies().unwrap();
         return builder;
@@ -1091,6 +1101,13 @@ pub(crate) fn is_small() -> bool {
 #[allow(static_mut_refs)]
 fn sanitizer() -> Option<String> {
     unsafe { SYS_SANITIZER.clone() }
+}
+
+/// Whether a sanitizer build was requested, through either the `asan` feature or the
+/// `<crate>_SANITIZER` variable. The cc builder has no sanitizer support, so either form
+/// must select the `CMake` builder (which resolves the two in `configure_sanitizer`).
+fn sanitizer_requested() -> bool {
+    cfg!(feature = "asan") || sanitizer().is_some()
 }
 
 fn is_cmake_builder() -> Option<bool> {
@@ -2033,6 +2050,33 @@ mod tests {
             b"header"
         );
         assert_eq!(std::fs::read(output.join("linked.h")).unwrap(), b"header");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn env_guard_restores_non_utf8_original_value() {
+        use std::os::unix::ffi::OsStrExt;
+        let _lock = ENV_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = "AWS_LC_SYS_TEST_NON_UTF8_ORIGINAL";
+        // Latin-1 `caf\xe9` is not valid UTF-8, so `env::var` would report it as absent.
+        let original = OsStr::from_bytes(b"caf\xe9");
+        env::set_var(key, original);
+
+        {
+            let _guard = EnvGuard::new(key, "replaced");
+            assert_eq!(env::var_os(key).as_deref(), Some(OsStr::new("replaced")));
+        }
+        assert_eq!(env::var_os(key).as_deref(), Some(original));
+
+        {
+            let _guard = EnvGuard::remove(key);
+            assert_eq!(env::var_os(key), None);
+        }
+        assert_eq!(env::var_os(key).as_deref(), Some(original));
+
+        env::remove_var(key);
     }
 
     #[test]

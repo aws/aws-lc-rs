@@ -11,7 +11,9 @@ while [[ $# -gt 0 ]]; do
             path="$1"
             filename="$(basename "$path")"
             filename="$(echo "$filename" | cut -f 1 -d '.')"
-            cp "$SCRIPT_DIR/prebuilt-nasm/${filename}".obj "$path"
+            # Fail loudly: CMake would otherwise go on to link a missing or
+            # stale object as though this step had succeeded.
+            cp "$SCRIPT_DIR/prebuilt-nasm/${filename}".obj "$path" || exit 1
             exit 0
             ;;
         *)
