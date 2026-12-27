@@ -88,10 +88,7 @@ pub(crate) fn parse_pqdsa_public_key(
     id: &'static AlgorithmID,
 ) -> Result<LcPtr<EVP_PKEY>, KeyRejected> {
     LcPtr::<EVP_PKEY>::parse_rfc5280_public_key(key_bytes, EVP_PKEY_PQDSA)
-        .or(LcPtr::<EVP_PKEY>::parse_raw_public_key(
-            key_bytes,
-            EVP_PKEY_PQDSA,
-        ))
+        .or_else(|_| LcPtr::<EVP_PKEY>::parse_raw_public_key(key_bytes, EVP_PKEY_PQDSA))
         .and_then(|key| validate_pqdsa_evp_key(&key, id).map(|()| key))
 }
 

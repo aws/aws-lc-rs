@@ -191,7 +191,7 @@ impl EcdsaKeyPair {
         private_key: &[u8],
     ) -> Result<Self, KeyRejected> {
         let evp_pkey = LcPtr::<EVP_PKEY>::parse_rfc5208_private_key(private_key, EVP_PKEY_EC)
-            .or(parse_rfc5915_private_key(private_key, alg.id.nid()))?;
+            .or_else(|_| parse_rfc5915_private_key(private_key, alg.id.nid()))?;
         #[cfg(not(feature = "fips"))]
         verify_evp_key_nid(&evp_pkey.as_const(), alg.id.nid())?;
         #[cfg(feature = "fips")]

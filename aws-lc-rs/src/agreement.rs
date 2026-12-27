@@ -295,7 +295,7 @@ impl PrivateKey {
             return Err(KeyRejected::invalid_encoding());
         }
         let evp_pkey = LcPtr::<EVP_PKEY>::parse_rfc5208_private_key(key_bytes, EVP_PKEY_EC)
-            .or(parse_rfc5915_private_key(key_bytes, alg.id.nid()))?;
+            .or_else(|_| parse_rfc5915_private_key(key_bytes, alg.id.nid()))?;
         #[cfg(not(feature = "fips"))]
         verify_evp_key_nid(&evp_pkey.as_const(), alg.id.nid())?;
         #[cfg(feature = "fips")]

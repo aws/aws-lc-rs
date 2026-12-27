@@ -267,7 +267,10 @@ pub(crate) fn parse_ec_public_key(
     key_bytes: &[u8],
     expected_curve_nid: i32,
 ) -> Result<LcPtr<EVP_PKEY>, KeyRejected> {
-    LcPtr::<EVP_PKEY>::parse_rfc5280_public_key(key_bytes, EVP_PKEY_EC)
-        .or(parse_sec1_public_point(key_bytes, expected_curve_nid))
-        .and_then(|key| validate_ec_evp_key(&key.as_const(), expected_curve_nid).map(|()| key))
+    if let Ok(key) = LcPtr::<EVP_PKEY>::parse_rfc5280_public_key(key_bytes, EVP_PKEY_EC) {
+        validate_ec_evp_key(&key.as_const(), expected_curve_nid)?;
+        return Ok(key);
+    }
+    // This validates the key that it returns.
+    parse_sec1_public_point(key_bytes, expected_curve_nid)
 }
