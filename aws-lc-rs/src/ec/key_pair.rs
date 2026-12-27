@@ -16,9 +16,7 @@ use core::fmt::{Debug, Formatter};
 
 use crate::ec;
 use crate::ec::encoding::rfc5915::{marshal_rfc5915_private_key, parse_rfc5915_private_key};
-use crate::ec::encoding::sec1::{
-    marshal_sec1_private_key, parse_sec1_private_bn, parse_sec1_public_point,
-};
+use crate::ec::encoding::sec1::{marshal_sec1_private_key, parse_sec1_key_pair};
 use crate::encoding::{AsBigEndian, AsDer, EcPrivateKeyBin, EcPrivateKeyRfc5915Der};
 use crate::error::{KeyRejected, Unspecified};
 use crate::evp_pkey::No_EVP_PKEY_CTX_consumer;
@@ -163,15 +161,9 @@ impl EcdsaKeyPair {
         private_key: &[u8],
         public_key: &[u8],
     ) -> Result<Self, KeyRejected> {
-        let priv_evp_pkey = parse_sec1_private_bn(private_key, alg.id.nid())?;
-        let pub_evp_pkey = parse_sec1_public_point(public_key, alg.id.nid())?;
-        // EVP_PKEY_cmp only compares params and public key
-        if !priv_evp_pkey.eq(&pub_evp_pkey) {
-            return Err(KeyRejected::inconsistent_components());
-        }
+        let evp_pkey = parse_sec1_key_pair(private_key, public_key, alg.id.nid())?;
 
-        let key_pair = Self::new(alg, priv_evp_pkey)?;
-        Ok(key_pair)
+        Ok(Self::new(alg, evp_pkey)?)
     }
 
     /// Deserializes a DER-encoded private key structure to produce a `EcdsaKeyPair`.

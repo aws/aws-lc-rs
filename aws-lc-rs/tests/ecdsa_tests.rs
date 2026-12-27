@@ -1067,3 +1067,67 @@ fn test_wrong_digest() {
         .verify_digest(&digest_sha384, signature_sha256.as_ref())
         .is_err());
 }
+
+/// A public key is accepted only with the private key that it belongs to.
+#[test]
+fn ecdsa_from_components_rejects_inconsistent_or_invalid_components() {
+    let rng = SystemRandom::new();
+    for curve in ECDSA_CURVES {
+        let alg = default_asn1_signing_algorithm(curve);
+        let key_pair = EcdsaKeyPair::generate(alg).unwrap();
+        let other = EcdsaKeyPair::generate(alg).unwrap();
+        let private_key = key_pair.private_key().as_be_bytes().unwrap();
+        let private_key = private_key.as_ref();
+        let public_key = key_pair.public_key().as_ref();
+        let field_len = (public_key.len() - 1) / 2;
+        let from_components = |private_key: &[u8], public_key: &[u8]| {
+            EcdsaKeyPair::from_private_key_and_public_key(alg, private_key, public_key)
+        };
+        let error = |private_key: &[u8], public_key: &[u8]| {
+            from_components(private_key, public_key)
+                .unwrap_err()
+                .description_()
+        };
+
+        // Uncompressed and compressed encodings of the matching point give the same, working key.
+        let mut compressed = public_key[..=field_len].to_vec();
+        compressed[0] = 2 + (public_key[2 * field_len] & 1);
+        for encoded in [public_key, compressed.as_slice()] {
+            let parsed = from_components(private_key, encoded).unwrap();
+            assert_eq!(public_key, parsed.public_key().as_ref());
+            assert_eq!(
+                key_pair.to_pkcs8v1().unwrap().as_ref(),
+                parsed.to_pkcs8v1().unwrap().as_ref()
+            );
+            let signature = parsed.sign(&rng, b"message").unwrap();
+            let verification_alg = EcdsaVerificationAlgorithm::get(
+                curve,
+                alg.digest_algorithm(),
+                EcdsaSignatureFormat::ASN1,
+            )
+            .unwrap();
+            UnparsedPublicKey::new(verification_alg, public_key)
+                .verify(b"message", signature.as_ref())
+                .unwrap();
+        }
+
+        // Another key's point, the negated point, and the point at infinity.
+        compressed[0] ^= 1;
+        for wrong_point in [other.public_key().as_ref(), compressed.as_slice(), &[0]] {
+            assert_eq!("InconsistentComponents", error(private_key, wrong_point));
+        }
+
+        // A point that is not on the curve, a truncated point, and an empty one.
+        let mut off_curve = public_key.to_vec();
+        off_curve[2 * field_len] ^= 1;
+        for malformed in [off_curve.as_slice(), &public_key[..2 * field_len], &[]] {
+            assert_eq!("InvalidEncoding", error(private_key, malformed));
+        }
+
+        // A scalar that is out of range is reported before the point is looked at.
+        let too_large = vec![0xff; private_key.len()];
+        assert_eq!("InvalidEncoding", error(&too_large, public_key));
+        assert_eq!("InvalidEncoding", error(&too_large, &[0]));
+        assert!(from_components(&vec![0; private_key.len()], public_key).is_err());
+    }
+}
