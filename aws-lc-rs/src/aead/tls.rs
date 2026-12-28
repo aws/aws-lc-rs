@@ -342,6 +342,35 @@ impl TlsRecordOpeningKey {
             .open_within(nonce, aad.as_ref(), in_out, ciphertext_and_tag)
     }
 
+    /// Like [`Self::open_in_place`], but decrypts `in_ciphertext` into `out_plaintext`
+    /// and takes the authentication tag separately in `in_tag`. `out_plaintext` must be
+    /// exactly `in_ciphertext.len()` bytes and `in_tag` must be `self.algorithm().tag_len()` bytes.
+    ///
+    /// Extra ciphertext that [`TlsRecordSealingKey::seal_out_of_place_scatter`] wrote
+    /// ahead of the tag, such as TLS 1.3's inner content type, belongs at the end of
+    /// `in_ciphertext`.
+    ///
+    /// # Errors
+    /// If either length requirement above is not met, returns `error::Unspecified` without
+    /// modifying `out_plaintext`. On any other error, including authentication failure,
+    /// `out_plaintext` may have been overwritten.
+    #[inline]
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn open_separate_gather<A>(
+        &self,
+        nonce: Nonce,
+        aad: Aad<A>,
+        in_ciphertext: &[u8],
+        in_tag: &[u8],
+        out_plaintext: &mut [u8],
+    ) -> Result<(), Unspecified>
+    where
+        A: AsRef<[u8]>,
+    {
+        self.key
+            .open_separate_gather(&nonce, aad.as_ref(), in_ciphertext, in_tag, out_plaintext)
+    }
+
     /// The key's AEAD algorithm.
     #[inline]
     #[must_use]
