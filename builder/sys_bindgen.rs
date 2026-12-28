@@ -34,10 +34,11 @@ impl ParseCallbacks for StripPrefixCallback {
     }
 }
 
-const ALLOWED_HEADERS: [&str; 31] = [
+const ALLOWED_HEADERS: [&str; 32] = [
     "aead.h",
     "aes.h",
     "base.h",
+    "blowfish.h",
     "bn.h",
     "boringssl_prefix_symbols.h",
     "boringssl_prefix_symbols_asm.h",
