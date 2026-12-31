@@ -460,8 +460,21 @@ where
     ///
     /// `bytes` is a slice of raw bytes representing a `EncapsulationKey`.
     ///
+    /// # Security Considerations
+    ///
+    /// This function performs size validation but does not check that `bytes` is a well-formed
+    /// encapsulation key. The FIPS 203 §7.2 modulus check (every encoded coefficient is less
+    /// than `q`) runs in [`Self::encapsulate`], which fails for a key that does not pass it.
+    /// A caller that needs to reject a malformed key when it is received, for example before
+    /// storing or forwarding it, cannot rely on this function to do so.
+    ///
     /// # Errors
-    /// `error::KeyRejected` when operation fails during key creation.
+    ///
+    /// Returns `KeyRejected::too_small()` if `bytes.len() < alg.encapsulate_key_size()`.
+    ///
+    /// Returns `KeyRejected::too_large()` if `bytes.len() > alg.encapsulate_key_size()`.
+    ///
+    /// Returns `KeyRejected::unexpected_error()` if the underlying cryptographic operation fails.
     pub fn new(alg: &'static Algorithm<Id>, bytes: &[u8]) -> Result<Self, KeyRejected> {
         match bytes.len().cmp(&alg.encapsulate_key_size()) {
             Ordering::Less => Err(KeyRejected::too_small()),
@@ -762,16 +775,72 @@ mod tests {
         }
     }
 
+    /// Sets the `index`-th 12-bit coefficient of an encoded ML-KEM encapsulation key
+    /// (FIPS 203 `ByteEncode_12`: little-endian, two coefficients in every three bytes).
+    fn set_coefficient(key: &mut [u8], index: usize, value: u16) {
+        let [lo, hi] = value.to_le_bytes();
+        let i = index / 2 * 3;
+        if index % 2 == 0 {
+            key[i] = lo;
+            key[i + 1] = (key[i + 1] & 0xf0) | hi;
+        } else {
+            key[i + 1] = (key[i + 1] & 0x0f) | (lo << 4);
+            key[i + 2] = (lo >> 4) | (hi << 4);
+        }
+    }
+
+    #[test]
+    fn test_encapsulation_key_modulus_check_is_deferred_to_encapsulate() {
+        // `EncapsulationKey::new` checks the length only. A key that fails the FIPS 203 §7.2
+        // modulus check is rejected by `encapsulate`. This test documents that behavior, so that
+        // a change to either half is noticed.
+        const Q: u16 = 3329;
+        for algorithm in [&ML_KEM_512, &ML_KEM_768, &ML_KEM_1024] {
+            let valid = DecapsulationKey::generate(algorithm)
+                .unwrap()
+                .encapsulation_key()
+                .unwrap()
+                .key_bytes()
+                .unwrap();
+
+            // The encoding is 256 coefficients for each polynomial, followed by a 32-byte seed.
+            let coefficients = (algorithm.encapsulate_key_size() - 32) * 2 / 3;
+            for index in [0, 1, coefficients - 2, coefficients - 1] {
+                for (value, well_formed) in
+                    [(Q - 1, true), (Q, false), (Q + 1, false), (0xfff, false)]
+                {
+                    let mut bytes = valid.as_ref().to_vec();
+                    set_coefficient(&mut bytes, index, value);
+
+                    let key = EncapsulationKey::new(algorithm, &bytes)
+                        .expect("EncapsulationKey::new checks the length only");
+                    assert_eq!(key.key_bytes().unwrap().as_ref(), bytes.as_slice());
+                    assert_eq!(
+                        key.encapsulate().is_ok(),
+                        well_formed,
+                        "coefficient {index} set to {value} for {:?}",
+                        algorithm.id()
+                    );
+                }
+            }
+
+            // Every coefficient out of range.
+            let all_ones = vec![0xffu8; algorithm.encapsulate_key_size()];
+            let key = EncapsulationKey::new(algorithm, &all_ones).unwrap();
+            assert!(key.encapsulate().is_err());
+        }
+    }
+
     #[test]
     fn test_decapsulation_key_zeroed_bytes() {
         // Test behavior when constructing DecapsulationKey from zeroed bytes of correct size.
-        // ML-KEM accepts any bytes of the correct size as a valid secret key (seed-based).
+        // `DecapsulationKey::new` takes the expanded FIPS 203 decapsulation key encoding (not a
+        // seed) and checks its length only; the FIPS 203 §7.3 key checks run in `decapsulate`.
         // This test documents the expected behavior.
         for algorithm in [&ML_KEM_512, &ML_KEM_768, &ML_KEM_1024] {
             let zeroed_bytes = vec![0u8; algorithm.decapsulate_key_size()];
 
-            // Constructing a key from zeroed bytes should succeed (ML-KEM treats any
-            // correctly-sized byte sequence as a valid seed)
+            // Constructing a key from zeroed bytes succeeds: only the length is checked here.
             let key_from_zeroed = DecapsulationKey::new(algorithm, &zeroed_bytes);
             assert!(
                 key_from_zeroed.is_ok(),
@@ -795,13 +864,13 @@ mod tests {
                 "encapsulation_key() should fail for key constructed from raw bytes"
             );
 
-            // Test decapsulation behavior with zeroed-seed key.
+            // Test decapsulation behavior with the zeroed key.
             // Generate a valid ciphertext from a properly generated key pair
             let valid_key = DecapsulationKey::generate(algorithm).unwrap();
             let valid_pub_key = valid_key.encapsulation_key().unwrap();
             let (ciphertext, _) = valid_pub_key.encapsulate().unwrap();
 
-            // Decapsulating with a zeroed-seed key fails because the key material
+            // Decapsulating with the zeroed key fails because the key material
             // doesn't represent a valid ML-KEM private key structure.
             // This documents that ML-KEM validates key integrity during decapsulation.
             let decapsulate_result = key.decapsulate(Ciphertext::from(ciphertext.as_ref()));
