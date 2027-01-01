@@ -250,6 +250,10 @@ impl KeyPair {
         msg: &[u8],
         signature: &mut [u8],
     ) -> Result<(), Unspecified> {
+        if signature.len() != self.public_modulus_len() {
+            return Err(Unspecified);
+        }
+
         let encoding = padding_alg.encoding();
         let padding_fn = |pctx| {
             configure_signature_padding(
@@ -289,6 +293,10 @@ impl KeyPair {
         digest: &Digest,
         signature: &mut [u8],
     ) -> Result<(), Unspecified> {
+        if signature.len() != self.public_modulus_len() {
+            return Err(Unspecified);
+        }
+
         let encoding = padding_alg.encoding();
         if encoding.digest_algorithm() != digest.algorithm() {
             return Err(Unspecified);

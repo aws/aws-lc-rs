@@ -8,7 +8,7 @@ use aws_lc_rs::digest::{
     SHA512_256,
 };
 use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der, PublicKeyX509Der};
-use aws_lc_rs::error::KeyRejected;
+use aws_lc_rs::error::{KeyRejected, Unspecified};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{
     EncryptionAlgorithmId, KeyPairComponents as RsaKeyPairComponents, KeySize,
@@ -2319,6 +2319,30 @@ fn test_wrong_digest() {
     let upk = UnparsedPublicKey::new(&signature::RSA_PSS_2048_8192_SHA256, &public_key);
     upk.verify_digest(&digest_sha256, &signature).unwrap();
     assert!(upk.verify_digest(&digest_sha384, &signature).is_err());
+}
+
+#[test]
+fn test_wrong_signature_length() {
+    let keypair = RsaKeyPair::generate(KeySize::Rsa2048).unwrap();
+    let rng = SystemRandom::new();
+    let msg = b"Hello World!";
+    let digest = digest::digest(&SHA256, msg);
+    let modulus_len = keypair.public_modulus_len();
+
+    for len in [0, modulus_len - 1, modulus_len + 1, modulus_len * 2] {
+        let mut signature = vec![0u8; len];
+        assert_eq!(
+            keypair.sign(&signature::RSA_PKCS1_SHA256, &rng, msg, &mut signature),
+            Err(Unspecified),
+            "sign with a {len}-byte signature buffer"
+        );
+        assert_eq!(
+            keypair.sign_digest(&signature::RSA_PKCS1_SHA256, &digest, &mut signature),
+            Err(Unspecified),
+            "sign_digest with a {len}-byte signature buffer"
+        );
+        assert!(signature.iter().all(|&byte| byte == 0));
+    }
 }
 
 fn check_verify_digest_sig_enforces_digest_pin(
