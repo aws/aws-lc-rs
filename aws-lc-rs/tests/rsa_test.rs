@@ -11,8 +11,8 @@ use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der, PublicKeyX509Der};
 use aws_lc_rs::error::KeyRejected;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{
-    EncryptionAlgorithmId, KeyPairComponents as RsaKeyPairComponents, KeySize,
-    OaepPrivateDecryptingKey, OaepPublicEncryptingKey, Pkcs1PrivateDecryptingKey,
+    EncryptionAlgorithmId, KeyPairComponents as RsaKeyPairComponents, KeyPairComponentsError,
+    KeySize, OaepPrivateDecryptingKey, OaepPublicEncryptingKey, Pkcs1PrivateDecryptingKey,
     Pkcs1PublicEncryptingKey, PrivateDecryptingKey, PublicEncryptingKey, OAEP_SHA1_MGF1SHA1,
     OAEP_SHA256_MGF1SHA256, OAEP_SHA384_MGF1SHA384, OAEP_SHA512_MGF1SHA512,
 };
@@ -2601,18 +2601,7 @@ fn rsa_from_components_test() {
         |section, test_case| {
             assert_eq!(section, "");
 
-            let components = RsaKeyPairComponents {
-                public_key: RsaPublicKeyComponents {
-                    n: test_case.consume_bytes("N"),
-                    e: test_case.consume_bytes("E"),
-                },
-                d: test_case.consume_bytes("D"),
-                p: test_case.consume_bytes("P"),
-                q: test_case.consume_bytes("Q"),
-                dP: test_case.consume_bytes("DP"),
-                dQ: test_case.consume_bytes("DQ"),
-                qInv: test_case.consume_bytes("QInv"),
-            };
+            let components = consume_key_pair_components(test_case);
             let error = test_case.consume_optional_string("Error");
 
             match (RsaKeyPair::from_components(&components), error) {
@@ -2624,5 +2613,149 @@ fn rsa_from_components_test() {
 
             Ok(())
         },
+    );
+}
+
+fn consume_key_pair_components(test_case: &mut test::TestCase) -> RsaKeyPairComponents<Vec<u8>> {
+    RsaKeyPairComponents {
+        public_key: RsaPublicKeyComponents {
+            n: test_case.consume_bytes("N"),
+            e: test_case.consume_bytes("E"),
+        },
+        d: test_case.consume_bytes("D"),
+        p: test_case.consume_bytes("P"),
+        q: test_case.consume_bytes("Q"),
+        dP: test_case.consume_bytes("DP"),
+        dQ: test_case.consume_bytes("DQ"),
+        qInv: test_case.consume_bytes("QInv"),
+    }
+}
+
+#[test]
+fn rsa_components_validate_test() {
+    test::run(
+        test_file!("data/rsa_components_validate_tests.txt"),
+        |section, test_case| {
+            assert_eq!(section, "");
+
+            let components = consume_key_pair_components(test_case);
+            let expected_error = test_case.consume_optional_string("Error");
+            let from_components = test_case.consume_bool("FromComponents");
+
+            let error = components.validate().err().map(|e| format!("{e:?}"));
+            assert_eq!(expected_error, error);
+            assert_eq!(
+                from_components,
+                RsaKeyPair::from_components(&components).is_ok()
+            );
+
+            // `from_components` must accept every key that passes the validation.
+            assert!(error.is_some() || from_components);
+
+            Ok(())
+        },
+    );
+}
+
+#[test]
+fn rsa_components_validate_encoding() {
+    type MutateComponents = fn(&mut RsaKeyPairComponents<Vec<u8>>);
+
+    rsa_test_key_pair_components().validate().unwrap();
+
+    let cases: [(&str, MutateComponents, Option<KeyPairComponentsError>); 13] = [
+        (
+            "leading zero on n",
+            |c| c.public_key.n.insert(0, 0u8),
+            Some(KeyPairComponentsError::InvalidEncoding),
+        ),
+        (
+            "leading zero on e",
+            |c| c.public_key.e.insert(0, 0u8),
+            Some(KeyPairComponentsError::InvalidEncoding),
+        ),
+        (
+            "empty n",
+            |c| c.public_key.n.clear(),
+            Some(KeyPairComponentsError::InvalidEncoding),
+        ),
+        (
+            "empty e",
+            |c| c.public_key.e.clear(),
+            Some(KeyPairComponentsError::InvalidEncoding),
+        ),
+        (
+            "leading zeros on the private components",
+            |c| {
+                for component in [
+                    &mut c.d,
+                    &mut c.p,
+                    &mut c.q,
+                    &mut c.dP,
+                    &mut c.dQ,
+                    &mut c.qInv,
+                ] {
+                    component.insert(0, 0u8);
+                }
+            },
+            None,
+        ),
+        (
+            "empty d",
+            |c| c.d.clear(),
+            Some(KeyPairComponentsError::PrivateExponentRange),
+        ),
+        (
+            "empty p",
+            |c| c.p.clear(),
+            Some(KeyPairComponentsError::PSize),
+        ),
+        (
+            "empty q",
+            |c| c.q.clear(),
+            Some(KeyPairComponentsError::QSize),
+        ),
+        (
+            "empty dP",
+            |c| c.dP.clear(),
+            Some(KeyPairComponentsError::DPMismatch),
+        ),
+        (
+            "empty dQ",
+            |c| c.dQ.clear(),
+            Some(KeyPairComponentsError::DQMismatch),
+        ),
+        (
+            "empty qInv",
+            |c| c.qInv.clear(),
+            Some(KeyPairComponentsError::QInvMismatch),
+        ),
+        (
+            "large d",
+            |c| c.d = vec![0xff; 1 << 16],
+            Some(KeyPairComponentsError::PrivateExponentRange),
+        ),
+        (
+            "large p",
+            |c| c.p = vec![0xff; 1 << 16],
+            Some(KeyPairComponentsError::PSize),
+        ),
+    ];
+
+    for (label, mutate, expected) in cases {
+        let mut components = rsa_test_key_pair_components();
+        mutate(&mut components);
+        assert_eq!(expected, components.validate().err(), "{label}");
+    }
+}
+
+#[test]
+fn rsa_components_error_traits() {
+    test::compile_time_assert_std_error_error::<KeyPairComponentsError>();
+    test::compile_time_assert_send::<KeyPairComponentsError>();
+    test::compile_time_assert_sync::<KeyPairComponentsError>();
+    assert_eq!(
+        "p is not prime",
+        KeyPairComponentsError::PNotPrime.to_string()
     );
 }

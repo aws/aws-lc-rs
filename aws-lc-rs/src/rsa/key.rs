@@ -7,7 +7,7 @@ use super::{encoding, RsaParameters};
 use crate::aws_lc::{
     EVP_PKEY_CTX_set_rsa_keygen_bits, EVP_PKEY_CTX_set_signature_md, EVP_PKEY_assign_RSA,
     EVP_PKEY_new, EVP_PKEY_set1_RSA, RSA_check_key, RSA_new, RSA_set0_crt_params, RSA_set0_factors,
-    RSA_set0_key, RSA_size, BIGNUM, EVP_PKEY, EVP_PKEY_CTX, EVP_PKEY_RSA, EVP_PKEY_RSA_PSS,
+    RSA_set0_key, RSA_size, BIGNUM, EVP_PKEY, EVP_PKEY_CTX, EVP_PKEY_RSA, EVP_PKEY_RSA_PSS, RSA,
 };
 #[cfg(feature = "ring-io")]
 use crate::aws_lc::{RSA_get0_e, RSA_get0_n};
@@ -131,6 +131,62 @@ where
         f.debug_struct("KeyPairComponents")
             .field("public_key", &self.public_key)
             .finish()
+    }
+}
+
+impl<Public, Private> KeyPairComponents<Public, Private>
+where
+    Public: AsRef<[u8]>,
+    Private: AsRef<[u8]>,
+{
+    /// Builds an `RSA` from the components, without validating them.
+    // The bindings use the standard RSA component names.
+    #[allow(clippy::many_single_char_names, clippy::similar_names)]
+    pub(super) fn build_rsa(&self) -> Result<LcPtr<RSA>, KeyRejected> {
+        let mut rsa = LcPtr::new(unsafe { RSA_new() })?;
+        let mut p = DetachableLcPtr::try_from(self.p.as_ref())?;
+        let mut q = DetachableLcPtr::try_from(self.q.as_ref())?;
+        if 1 != unsafe { RSA_set0_factors(rsa.as_mut_ptr(), p.as_mut_ptr(), q.as_mut_ptr()) } {
+            return Err(KeyRejected::unspecified());
+        }
+        p.detach();
+        q.detach();
+
+        let mut n = public_component_to_bn(self.public_key.n.as_ref())?;
+        let mut e = public_component_to_bn(self.public_key.e.as_ref())?;
+        let mut d = DetachableLcPtr::try_from(self.d.as_ref())?;
+        if 1 != unsafe {
+            RSA_set0_key(
+                rsa.as_mut_ptr(),
+                n.as_mut_ptr(),
+                e.as_mut_ptr(),
+                d.as_mut_ptr(),
+            )
+        } {
+            return Err(KeyRejected::unspecified());
+        }
+        n.detach();
+        e.detach();
+        d.detach();
+
+        let mut dmp1 = DetachableLcPtr::try_from(self.dP.as_ref())?;
+        let mut dmq1 = DetachableLcPtr::try_from(self.dQ.as_ref())?;
+        let mut iqmp = DetachableLcPtr::try_from(self.qInv.as_ref())?;
+        if 1 != unsafe {
+            RSA_set0_crt_params(
+                rsa.as_mut_ptr(),
+                dmp1.as_mut_ptr(),
+                dmq1.as_mut_ptr(),
+                iqmp.as_mut_ptr(),
+            )
+        } {
+            return Err(KeyRejected::unspecified());
+        }
+        dmp1.detach();
+        dmq1.detach();
+        iqmp.detach();
+
+        Ok(rsa)
     }
 }
 
@@ -338,7 +394,8 @@ impl KeyPair {
     /// rejected unless `n == p * q`, `d * e == 1 (mod p-1)`,
     /// `d * e == 1 (mod q-1)`, `dP == d (mod p-1)`, `dQ == d (mod q-1)`, and
     /// `qInv == q**-1 (mod p)`. No primality tests are performed on `p` and
-    /// `q`.
+    /// `q`. Use [`KeyPairComponents::validate`] for a stricter validation that
+    /// includes them.
     ///
     /// Only two-prime (not multi-prime) keys are supported. The public
     /// modulus (`n`) must be 2048 to 8192 bits. The public exponent (`e`)
@@ -368,8 +425,6 @@ impl KeyPair {
     /// # Errors
     /// `KeyRejected` if the components do not form a valid, supported RSA
     /// private key.
-    // The bindings use the standard RSA component names.
-    #[allow(clippy::many_single_char_names, clippy::similar_names)]
     pub fn from_components<Public, Private>(
         components: &KeyPairComponents<Public, Private>,
     ) -> Result<Self, KeyRejected>
@@ -377,49 +432,7 @@ impl KeyPair {
         Public: AsRef<[u8]>,
         Private: AsRef<[u8]>,
     {
-        let mut rsa = LcPtr::new(unsafe { RSA_new() })?;
-        let mut p = DetachableLcPtr::try_from(components.p.as_ref())?;
-        let mut q = DetachableLcPtr::try_from(components.q.as_ref())?;
-        if 1 != unsafe { RSA_set0_factors(rsa.as_mut_ptr(), p.as_mut_ptr(), q.as_mut_ptr()) } {
-            return Err(KeyRejected::unspecified());
-        }
-        p.detach();
-        q.detach();
-
-        let mut n = public_component_to_bn(components.public_key.n.as_ref())?;
-        let mut e = public_component_to_bn(components.public_key.e.as_ref())?;
-        let mut d = DetachableLcPtr::try_from(components.d.as_ref())?;
-        if 1 != unsafe {
-            RSA_set0_key(
-                rsa.as_mut_ptr(),
-                n.as_mut_ptr(),
-                e.as_mut_ptr(),
-                d.as_mut_ptr(),
-            )
-        } {
-            return Err(KeyRejected::unspecified());
-        }
-        n.detach();
-        e.detach();
-        d.detach();
-
-        let mut dmp1 = DetachableLcPtr::try_from(components.dP.as_ref())?;
-        let mut dmq1 = DetachableLcPtr::try_from(components.dQ.as_ref())?;
-        let mut iqmp = DetachableLcPtr::try_from(components.qInv.as_ref())?;
-        if 1 != unsafe {
-            RSA_set0_crt_params(
-                rsa.as_mut_ptr(),
-                dmp1.as_mut_ptr(),
-                dmq1.as_mut_ptr(),
-                iqmp.as_mut_ptr(),
-            )
-        } {
-            return Err(KeyRejected::unspecified());
-        }
-        dmp1.detach();
-        dmq1.detach();
-        iqmp.detach();
-
+        let mut rsa = components.build_rsa()?;
         if 1 != unsafe { RSA_check_key(rsa.as_mut_ptr()) } {
             return Err(KeyRejected::inconsistent_components());
         }

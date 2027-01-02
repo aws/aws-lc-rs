@@ -69,6 +69,7 @@ mod encoding;
 mod encryption;
 pub(crate) mod key;
 pub(crate) mod signature;
+mod validation;
 
 pub use self::encryption::oaep::{
     OaepAlgorithm, OaepPrivateDecryptingKey, OaepPublicEncryptingKey, OAEP_SHA1_MGF1SHA1,
@@ -79,6 +80,7 @@ pub use self::encryption::{EncryptionAlgorithmId, PrivateDecryptingKey, PublicEn
 pub use self::key::{KeyPair, KeyPairComponents, KeySize, PublicKey, PublicKeyComponents};
 #[allow(clippy::module_name_repetitions)]
 pub use self::signature::{RsaParameters, RsaPssSaltLength, RsaSignaturePadding};
+pub use self::validation::KeyPairComponentsError;
 
 #[cfg(test)]
 mod tests {
