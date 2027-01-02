@@ -3,6 +3,8 @@
 // Modifications copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
+use core::any::TypeId;
+use core::ffi::c_int;
 use core::fmt;
 use core::fmt::{Debug, Formatter};
 use core::marker::PhantomData;
@@ -10,7 +12,10 @@ use core::marker::PhantomData;
 #[cfg(feature = "ring-sig-verify")]
 use untrusted::Input;
 
-use crate::aws_lc::{EVP_PKEY, EVP_PKEY_ED25519};
+use crate::aws_lc::{
+    ED25519ph_sign, ED25519ph_sign_digest, ED25519ph_verify, ED25519ph_verify_digest, EVP_PKEY,
+    EVP_PKEY_ED25519,
+};
 
 use crate::buffer::Buffer;
 use crate::digest::Digest;
@@ -19,17 +24,21 @@ use crate::encoding::{
 };
 use crate::error::{KeyRejected, Unspecified};
 use crate::evp_pkey::No_EVP_PKEY_CTX_consumer;
+use crate::fips::indicator_check;
 use crate::pkcs8::{Document, Version};
 use crate::ptr::LcPtr;
 use crate::rand::SecureRandom;
 use crate::signature::{
     KeyPair, ParsedPublicKey, ParsedVerificationAlgorithm, Signature, VerificationAlgorithm,
+    MAX_SIGNATURE_CONTEXT_LEN,
 };
 use crate::{constant_time, digest, hex, sealed};
+use zeroize::Zeroizing;
 
 /// The length of an Ed25519 public key.
 pub const ED25519_PUBLIC_KEY_LEN: usize = crate::aws_lc::ED25519_PUBLIC_KEY_LEN as usize;
 const ED25519_SIGNATURE_LEN: usize = crate::aws_lc::ED25519_SIGNATURE_LEN as usize;
+const ED25519_PRIVATE_KEY_LEN: usize = crate::aws_lc::ED25519_PRIVATE_KEY_LEN as usize;
 const ED25519_SEED_LEN: usize = 32;
 
 /// Parameters for `EdDSA` signing and verification.
@@ -102,6 +111,294 @@ impl VerificationAlgorithm for EdDSAParameters {
     ) -> Result<(), Unspecified> {
         Err(Unspecified)
     }
+}
+
+/// An Ed25519ph (`HashEdDSA`) verification algorithm.
+///
+/// The `VerificationAlgorithm` methods use an empty context. Use [`Ed25519phVerifier`] to verify
+/// a signature with a non-empty context.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Ed25519phVerificationAlgorithm {
+    _private: (),
+}
+
+impl Ed25519phVerificationAlgorithm {
+    pub(crate) const fn new() -> Self {
+        Self { _private: () }
+    }
+}
+
+impl sealed::Sealed for Ed25519phVerificationAlgorithm {}
+
+impl ParsedVerificationAlgorithm for Ed25519phVerificationAlgorithm {
+    fn parsed_verify_sig(
+        &self,
+        public_key: &ParsedPublicKey,
+        msg: &[u8],
+        signature: &[u8],
+    ) -> Result<(), Unspecified> {
+        Ed25519phVerifier::from_evp_pkey(public_key.key())?.verify(msg, signature)
+    }
+
+    fn parsed_verify_digest_sig(
+        &self,
+        public_key: &ParsedPublicKey,
+        digest: &Digest,
+        signature: &[u8],
+    ) -> Result<(), Unspecified> {
+        Ed25519phVerifier::from_evp_pkey(public_key.key())?.verify_digest(digest, signature)
+    }
+}
+
+impl VerificationAlgorithm for Ed25519phVerificationAlgorithm {
+    #[inline]
+    #[cfg(feature = "ring-sig-verify")]
+    fn verify(
+        &self,
+        public_key: Input<'_>,
+        msg: Input<'_>,
+        signature: Input<'_>,
+    ) -> Result<(), Unspecified> {
+        self.verify_sig(
+            public_key.as_slice_less_safe(),
+            msg.as_slice_less_safe(),
+            signature.as_slice_less_safe(),
+        )
+    }
+
+    /// Verify `signature` for `msg` using `public_key` and an empty context.
+    ///
+    /// # Errors
+    /// Returns `Unspecified` if the `msg` cannot be verified using `public_key`.
+    //
+    // # FIPS
+    // Approved.
+    fn verify_sig(
+        &self,
+        public_key: &[u8],
+        msg: &[u8],
+        signature: &[u8],
+    ) -> Result<(), Unspecified> {
+        let evp_pkey = parse_ed25519_public_key(public_key)?;
+        Ed25519phVerifier::from_evp_pkey(&evp_pkey)?.verify(msg, signature)
+    }
+
+    /// Verify `signature` for the message with the SHA-512 digest `digest` using `public_key` and
+    /// an empty context.
+    ///
+    /// # Errors
+    /// Returns `Unspecified` if `digest` is not a SHA-512 digest, or if it cannot be verified
+    /// using `public_key`.
+    //
+    // # FIPS
+    // Approved.
+    fn verify_digest_sig(
+        &self,
+        public_key: &[u8],
+        digest: &Digest,
+        signature: &[u8],
+    ) -> Result<(), Unspecified> {
+        let evp_pkey = parse_ed25519_public_key(public_key)?;
+        Ed25519phVerifier::from_evp_pkey(&evp_pkey)?.verify_digest(digest, signature)
+    }
+}
+
+/// An Ed25519 public key for the verification of Ed25519ph signatures with a context.
+///
+/// Build one with [`Self::new`] from a [`ParsedPublicKey`] for
+/// [`ED25519PH`](crate::signature::ED25519PH), or from an [`Ed25519KeyPair`] with `From`.
+///
+/// ```
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// use aws_lc_rs::digest;
+/// use aws_lc_rs::signature::{
+///     Ed25519KeyPair, Ed25519phVerifier, KeyPair, ParsedPublicKey, ED25519PH,
+/// };
+///
+/// const CONTEXT: &[u8] = b"example protocol v1";
+///
+/// // The signer.
+/// let key_pair = Ed25519KeyPair::generate()?;
+/// let signature = key_pair.sign_ph(b"message", CONTEXT)?;
+///
+/// // The verifier, which holds only the public key.
+/// let public_key = ParsedPublicKey::new(&ED25519PH, key_pair.public_key())?;
+/// let verifier = Ed25519phVerifier::new(&public_key)?;
+/// verifier.verify_with_context(b"message", CONTEXT, signature.as_ref())?;
+///
+/// // The same signature can be verified with the SHA-512 digest of the message.
+/// let digest = digest::digest(&digest::SHA512, b"message");
+/// verifier.verify_digest_with_context(&digest, CONTEXT, signature.as_ref())?;
+///
+/// // The context is bound into the signature.
+/// assert!(verifier
+///     .verify_with_context(b"message", b"another context", signature.as_ref())
+///     .is_err());
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone)]
+#[allow(clippy::module_name_repetitions)]
+pub struct Ed25519phVerifier {
+    public_key: [u8; ED25519_PUBLIC_KEY_LEN],
+}
+
+impl Ed25519phVerifier {
+    /// Builds a verifier for `public_key`.
+    ///
+    /// # Errors
+    /// Returns `KeyRejected` if `public_key` was not parsed for
+    /// [`ED25519PH`](crate::signature::ED25519PH).
+    pub fn new(public_key: &ParsedPublicKey) -> Result<Self, KeyRejected> {
+        if public_key.algorithm().type_id() != TypeId::of::<Ed25519phVerificationAlgorithm>() {
+            return Err(KeyRejected::wrong_algorithm());
+        }
+        Ok(Self::from_evp_pkey(public_key.key())?)
+    }
+
+    fn from_evp_pkey(evp_pkey: &LcPtr<EVP_PKEY>) -> Result<Self, Unspecified> {
+        let mut public_key = [0u8; ED25519_PUBLIC_KEY_LEN];
+        let out_len = evp_pkey
+            .as_const()
+            .marshal_raw_public_to_buffer(&mut public_key)?;
+        debug_assert_eq!(public_key.len(), out_len);
+        Ok(Self { public_key })
+    }
+
+    /// Verifies that `signature` is a valid signature of `msg`, with an empty context.
+    ///
+    /// # Errors
+    /// `error::Unspecified` if the signature is invalid.
+    //
+    // # FIPS
+    // Approved.
+    pub fn verify(&self, msg: &[u8], signature: &[u8]) -> Result<(), Unspecified> {
+        self.verify_with_context(msg, b"", signature)
+    }
+
+    /// Verifies that `signature` is a valid signature of the message with the SHA-512 digest
+    /// `digest`, with an empty context.
+    ///
+    /// # Errors
+    /// `error::Unspecified` if `digest` is not a SHA-512 digest, or if the signature is invalid.
+    //
+    // # FIPS
+    // Approved.
+    pub fn verify_digest(&self, digest: &Digest, signature: &[u8]) -> Result<(), Unspecified> {
+        self.verify_digest_with_context(digest, b"", signature)
+    }
+
+    /// Verifies that `signature` is a valid signature of `msg` produced with `context`.
+    ///
+    /// # Errors
+    /// `error::Unspecified` if `context` is longer than [`MAX_SIGNATURE_CONTEXT_LEN`], or if the
+    /// signature is invalid.
+    //
+    // # FIPS
+    // Approved.
+    pub fn verify_with_context(
+        &self,
+        msg: &[u8],
+        context: &[u8],
+        signature: &[u8],
+    ) -> Result<(), Unspecified> {
+        check_ph_context(context)?;
+        let signature = check_signature_len(signature)?;
+
+        if 1 == indicator_check!(unsafe {
+            ED25519ph_verify(
+                msg.as_ptr(),
+                msg.len(),
+                signature.as_ptr(),
+                self.public_key.as_ptr(),
+                context.as_ptr(),
+                context.len(),
+            )
+        }) {
+            Ok(())
+        } else {
+            Err(Unspecified)
+        }
+    }
+
+    /// Verifies that `signature` is a valid signature of the message with the SHA-512 digest
+    /// `digest`, produced with `context`.
+    ///
+    /// # Errors
+    /// `error::Unspecified` if `digest` is not a SHA-512 digest, if `context` is longer than
+    /// [`MAX_SIGNATURE_CONTEXT_LEN`], or if the signature is invalid.
+    //
+    // # FIPS
+    // Approved.
+    pub fn verify_digest_with_context(
+        &self,
+        digest: &Digest,
+        context: &[u8],
+        signature: &[u8],
+    ) -> Result<(), Unspecified> {
+        let digest = check_ph_digest(digest)?;
+        check_ph_context(context)?;
+        let signature = check_signature_len(signature)?;
+
+        if 1 == indicator_check!(unsafe {
+            ED25519ph_verify_digest(
+                digest.as_ptr(),
+                signature.as_ptr(),
+                self.public_key.as_ptr(),
+                context.as_ptr(),
+                context.len(),
+            )
+        }) {
+            Ok(())
+        } else {
+            Err(Unspecified)
+        }
+    }
+}
+
+impl TryFrom<&ParsedPublicKey> for Ed25519phVerifier {
+    type Error = KeyRejected;
+
+    /// See [`Ed25519phVerifier::new`].
+    fn try_from(public_key: &ParsedPublicKey) -> Result<Self, Self::Error> {
+        Self::new(public_key)
+    }
+}
+
+impl From<&Ed25519KeyPair> for Ed25519phVerifier {
+    fn from(key_pair: &Ed25519KeyPair) -> Self {
+        Self {
+            public_key: key_pair.public_key.public_key_bytes,
+        }
+    }
+}
+
+impl Debug for Ed25519phVerifier {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&format!(
+            "Ed25519phVerifier {{ public_key: \"{}\" }}",
+            hex::encode(self.public_key)
+        ))
+    }
+}
+
+/// Returns the bytes of `digest`, which AWS-LC reads as a 64-byte array.
+fn check_ph_digest(digest: &Digest) -> Result<&[u8; digest::SHA512_OUTPUT_LEN], Unspecified> {
+    if digest.algorithm() != &digest::SHA512 {
+        return Err(Unspecified);
+    }
+    digest.as_ref().try_into().map_err(|_| Unspecified)
+}
+
+fn check_ph_context(context: &[u8]) -> Result<(), Unspecified> {
+    if context.len() > MAX_SIGNATURE_CONTEXT_LEN {
+        return Err(Unspecified);
+    }
+    Ok(())
+}
+
+fn check_signature_len(signature: &[u8]) -> Result<&[u8; ED25519_SIGNATURE_LEN], Unspecified> {
+    signature.try_into().map_err(|_| Unspecified)
 }
 
 pub(crate) fn parse_ed25519_public_key(key_bytes: &[u8]) -> Result<LcPtr<EVP_PKEY>, KeyRejected> {
@@ -457,6 +754,97 @@ impl Ed25519KeyPair {
 
         Ok(Signature::new(|slice| {
             slice[0..ED25519_SIGNATURE_LEN].copy_from_slice(&sig_bytes);
+            ED25519_SIGNATURE_LEN
+        }))
+    }
+
+    /// Returns the Ed25519ph (`HashEdDSA`) signature of the message `msg`.
+    ///
+    /// `context` is an octet string of at most [`MAX_SIGNATURE_CONTEXT_LEN`] bytes, and can be
+    /// empty. The signature can only be verified with the same context. This is not the same
+    /// signature as the one returned by [`Self::try_sign`], even if `context` is empty.
+    ///
+    /// Verify the signature with [`ED25519PH`](crate::signature::ED25519PH) if `context` is empty,
+    /// and with [`Ed25519phVerifier`] otherwise.
+    ///
+    /// # Errors
+    /// Returns `error::Unspecified` if `context` is longer than [`MAX_SIGNATURE_CONTEXT_LEN`], or
+    /// if the signing operation fails.
+    //
+    // # FIPS
+    // Approved.
+    pub fn sign_ph(&self, msg: &[u8], context: &[u8]) -> Result<Signature, Unspecified> {
+        check_ph_context(context)?;
+
+        self.sign_ph_with(|signature, private_key| {
+            indicator_check!(unsafe {
+                ED25519ph_sign(
+                    signature.as_mut_ptr(),
+                    msg.as_ptr(),
+                    msg.len(),
+                    private_key.as_ptr(),
+                    context.as_ptr(),
+                    context.len(),
+                )
+            })
+        })
+    }
+
+    /// Returns the Ed25519ph (`HashEdDSA`) signature of the message with the SHA-512 digest
+    /// `digest`.
+    ///
+    /// This is the same signature as the one returned by [`Self::sign_ph`] for the message. If
+    /// the digest was not calculated with this crate, use [`Digest::import_less_safe`].
+    ///
+    /// # Errors
+    /// Returns `error::Unspecified` if `digest` is not a SHA-512 digest, if `context` is longer
+    /// than [`MAX_SIGNATURE_CONTEXT_LEN`], or if the signing operation fails.
+    //
+    // # FIPS
+    // Approved.
+    pub fn sign_ph_digest(
+        &self,
+        digest: &Digest,
+        context: &[u8],
+    ) -> Result<Signature, Unspecified> {
+        let digest = check_ph_digest(digest)?;
+        check_ph_context(context)?;
+
+        self.sign_ph_with(|signature, private_key| {
+            indicator_check!(unsafe {
+                ED25519ph_sign_digest(
+                    signature.as_mut_ptr(),
+                    digest.as_ptr(),
+                    private_key.as_ptr(),
+                    context.as_ptr(),
+                    context.len(),
+                )
+            })
+        })
+    }
+
+    /// Calls `sign` with the private key in the format of AWS-LC: the seed followed by the public
+    /// key. `sign` returns 1 on success.
+    fn sign_ph_with(
+        &self,
+        sign: impl FnOnce(&mut [u8; ED25519_SIGNATURE_LEN], &[u8; ED25519_PRIVATE_KEY_LEN]) -> c_int,
+    ) -> Result<Signature, Unspecified> {
+        let mut private_key = Zeroizing::new([0u8; ED25519_PRIVATE_KEY_LEN]);
+        let (seed, public_key) = private_key.split_at_mut(ED25519_SEED_LEN);
+        let seed_len = self
+            .evp_pkey
+            .as_const()
+            .marshal_raw_private_to_buffer(seed)?;
+        debug_assert_eq!(ED25519_SEED_LEN, seed_len);
+        public_key.copy_from_slice(&self.public_key.public_key_bytes);
+
+        let mut signature = [0u8; ED25519_SIGNATURE_LEN];
+        if 1 != sign(&mut signature, &private_key) {
+            return Err(Unspecified);
+        }
+
+        Ok(Signature::new(|slice| {
+            slice[..ED25519_SIGNATURE_LEN].copy_from_slice(&signature);
             ED25519_SIGNATURE_LEN
         }))
     }

@@ -352,8 +352,8 @@ pub use crate::ec::signature::{
     PublicKey as EcdsaPublicKey,
 };
 pub use crate::ed25519::{
-    Ed25519KeyPair, EdDSAParameters, PublicKey as Ed25519PublicKey, Seed as Ed25519Seed,
-    ED25519_PUBLIC_KEY_LEN,
+    Ed25519KeyPair, Ed25519phVerificationAlgorithm, Ed25519phVerifier, EdDSAParameters,
+    PublicKey as Ed25519PublicKey, Seed as Ed25519Seed, ED25519_PUBLIC_KEY_LEN,
 };
 pub use crate::pqdsa::key_pair::{PqdsaKeyPair, PqdsaPrivateKey};
 #[cfg(feature = "unstable")]
@@ -416,8 +416,9 @@ pub trait KeyPair: Debug + Send + Sized + Sync {
 /// The maximum length, in bytes, of a signature context string.
 ///
 /// ML-DSA (FIPS 204), SLH-DSA (FIPS 205) and Ed25519ph (RFC 8032) share this limit. See
-/// [`PqdsaKeyPair::sign_with_context`] and [`PqdsaVerifier::verify_with_context`].
-#[cfg(feature = "unstable")]
+/// [`Ed25519KeyPair::sign_ph`] and [`Ed25519phVerifier::verify_with_context`]. For ML-DSA, see
+/// `PqdsaKeyPair::sign_with_context` and `PqdsaVerifier::verify_with_context`, available with the
+/// `unstable` feature.
 pub const MAX_SIGNATURE_CONTEXT_LEN: usize = 255;
 
 // Private trait
@@ -803,6 +804,14 @@ pub(crate) fn parse_public_key(
         let ed_alg =
             unsafe { &*(algorithm as *const dyn VerificationAlgorithm).cast::<EdDSAParameters>() };
         parsed_algorithm = ed_alg;
+        parse_ed25519_public_key(bytes)?
+    } else if algorithm.type_id() == TypeId::of::<Ed25519phVerificationAlgorithm>() {
+        #[allow(clippy::cast_ptr_alignment)]
+        let ed_ph_alg = unsafe {
+            &*(algorithm as *const dyn VerificationAlgorithm)
+                .cast::<Ed25519phVerificationAlgorithm>()
+        };
+        parsed_algorithm = ed_ph_alg;
         parse_ed25519_public_key(bytes)?
     } else if algorithm.type_id() == TypeId::of::<RsaParameters>() {
         #[allow(clippy::cast_ptr_alignment)]
@@ -1195,6 +1204,11 @@ pub const ECDSA_P256K1_SHA3_256_ASN1_SIGNING: EcdsaSigningAlgorithm =
 
 /// Verification of Ed25519 signatures.
 pub const ED25519: EdDSAParameters = EdDSAParameters {};
+
+/// Verification of Ed25519ph (`HashEdDSA`) signatures with an empty context.
+///
+/// Use [`Ed25519phVerifier`] for signatures with a non-empty context.
+pub const ED25519PH: Ed25519phVerificationAlgorithm = Ed25519phVerificationAlgorithm::new();
 
 /// Verification of ML-DSA-44 signatures.
 pub const ML_DSA_44: PqdsaVerificationAlgorithm = PqdsaVerificationAlgorithm {

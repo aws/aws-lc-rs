@@ -6,9 +6,11 @@
 use aws_lc_rs::encoding::{AsBigEndian, AsDer, Curve25519SeedBin};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{
-    self, Ed25519KeyPair, EdDSAParameters, KeyPair, ParsedPublicKey, VerificationAlgorithm, ED25519,
+    self, Ed25519KeyPair, Ed25519phVerificationAlgorithm, Ed25519phVerifier, EdDSAParameters,
+    KeyPair, ParsedPublicKey, UnparsedPublicKey, VerificationAlgorithm, ED25519, ED25519PH,
+    MAX_SIGNATURE_CONTEXT_LEN,
 };
-use aws_lc_rs::{error, test, test_file};
+use aws_lc_rs::{digest, error, test, test_file};
 
 #[test]
 fn test_ed25519_traits() {
@@ -321,4 +323,206 @@ fn test_seed() {
     let key_pair_seed_copy_doc = key_pair_seed_copy.to_pkcs8().unwrap();
 
     assert_eq!(key_pair_doc.as_ref(), key_pair_seed_copy_doc.as_ref());
+}
+
+#[test]
+fn test_ed25519ph_traits() {
+    test::compile_time_assert_send::<Ed25519phVerifier>();
+    test::compile_time_assert_sync::<Ed25519phVerifier>();
+    test::compile_time_assert_clone::<Ed25519phVerifier>();
+    test::compile_time_assert_eq::<Ed25519phVerificationAlgorithm>();
+}
+
+/// Test vectors from RFC 8032 and AWS-LC.
+#[test]
+fn test_signature_ed25519ph() {
+    test::run(
+        test_file!("data/ed25519ph_tests.txt"),
+        |section, test_case| {
+            assert_eq!(section, "");
+            let seed = test_case.consume_bytes("SEED");
+            let public_key = test_case.consume_bytes("PUB");
+            let msg = test_case.consume_bytes("MESSAGE");
+            let context = test_case.consume_bytes("CONTEXT");
+            let expected_sig = test_case.consume_bytes("SIG");
+
+            let digest = digest::digest(&digest::SHA512, &msg);
+            let key_pair = Ed25519KeyPair::from_seed_and_public_key(&seed, &public_key).unwrap();
+
+            let sig = key_pair.sign_ph(&msg, &context)?;
+            assert_eq!(&expected_sig[..], sig.as_ref());
+            let sig = key_pair.sign_ph_digest(&digest, &context)?;
+            assert_eq!(&expected_sig[..], sig.as_ref());
+
+            let parsed = ParsedPublicKey::new(&ED25519PH, &public_key).unwrap();
+            let verifier = Ed25519phVerifier::new(&parsed).unwrap();
+            verifier.verify_with_context(&msg, &context, &expected_sig)?;
+            verifier.verify_digest_with_context(&digest, &context, &expected_sig)?;
+
+            // These use an empty context.
+            let expected_result = if context.is_empty() {
+                Ok(())
+            } else {
+                Err(error::Unspecified)
+            };
+            let unparsed = UnparsedPublicKey::new(&ED25519PH, &public_key);
+            for result in [
+                verifier.verify(&msg, &expected_sig),
+                verifier.verify_digest(&digest, &expected_sig),
+                parsed.verify_sig(&msg, &expected_sig),
+                parsed.verify_digest_sig(&digest, &expected_sig),
+                unparsed.verify(&msg, &expected_sig),
+                unparsed.verify_digest(&digest, &expected_sig),
+            ] {
+                assert_eq!(expected_result, result);
+            }
+
+            Ok(())
+        },
+    );
+}
+
+#[test]
+fn test_ed25519ph_invalid_signature() {
+    const MESSAGE: &[u8] = b"hello, world";
+    const CONTEXT: &[u8] = b"context";
+
+    let digest = digest::digest(&digest::SHA512, MESSAGE);
+    let key_pair = Ed25519KeyPair::generate().unwrap();
+    let verifier = Ed25519phVerifier::from(&key_pair);
+    let sig = key_pair.sign_ph(MESSAGE, CONTEXT).unwrap();
+    let sig = sig.as_ref();
+
+    let assert_invalid = |verifier: &Ed25519phVerifier, context: &[u8], sig: &[u8]| {
+        assert!(verifier.verify_with_context(MESSAGE, context, sig).is_err());
+        assert!(verifier
+            .verify_digest_with_context(&digest, context, sig)
+            .is_err());
+    };
+
+    verifier.verify_with_context(MESSAGE, CONTEXT, sig).unwrap();
+
+    // Wrong context
+    assert_invalid(&verifier, b"", sig);
+    assert_invalid(&verifier, b"contexT", sig);
+    assert_invalid(&verifier, b"context\0", sig);
+
+    // Wrong key
+    let other_key_pair = Ed25519KeyPair::generate().unwrap();
+    assert_invalid(&Ed25519phVerifier::from(&other_key_pair), CONTEXT, sig);
+
+    // Tampered signature
+    for index in [0, 31, 32, 63] {
+        let mut sig = sig.to_vec();
+        sig[index] ^= 1;
+        assert_invalid(&verifier, CONTEXT, &sig);
+    }
+
+    // Wrong signature length
+    assert_invalid(&verifier, CONTEXT, b"");
+    assert_invalid(&verifier, CONTEXT, &sig[..63]);
+    assert_invalid(&verifier, CONTEXT, &[sig, &[0]].concat());
+
+    // Wrong message
+    let other_digest = digest::digest(&digest::SHA512, b"hello");
+    assert!(verifier
+        .verify_with_context(b"hello", CONTEXT, sig)
+        .is_err());
+    assert!(verifier
+        .verify_digest_with_context(&other_digest, CONTEXT, sig)
+        .is_err());
+}
+
+/// Ed25519 and Ed25519ph signatures are not interchangeable, even with an empty context.
+#[test]
+fn test_ed25519ph_is_not_ed25519() {
+    const MESSAGE: &[u8] = b"hello, world";
+
+    let key_pair = Ed25519KeyPair::generate().unwrap();
+    let public_key = key_pair.public_key().as_ref();
+    let ed25519 = UnparsedPublicKey::new(&ED25519, public_key);
+    let ed25519ph = UnparsedPublicKey::new(&ED25519PH, public_key);
+
+    let sig = key_pair.sign(MESSAGE);
+    ed25519.verify(MESSAGE, sig.as_ref()).unwrap();
+    assert!(ed25519ph.verify(MESSAGE, sig.as_ref()).is_err());
+
+    let sig = key_pair.sign_ph(MESSAGE, b"").unwrap();
+    ed25519ph.verify(MESSAGE, sig.as_ref()).unwrap();
+    assert!(ed25519.verify(MESSAGE, sig.as_ref()).is_err());
+
+    // A key parsed for Ed25519 can't be used for Ed25519ph.
+    assert!(Ed25519phVerifier::new(&ed25519.parse().unwrap()).is_err());
+    assert!(Ed25519phVerifier::try_from(&ed25519ph.parse().unwrap()).is_ok());
+}
+
+#[test]
+fn test_ed25519ph_context_len() {
+    const MESSAGE: &[u8] = b"hello, world";
+
+    let digest = digest::digest(&digest::SHA512, MESSAGE);
+    let key_pair = Ed25519KeyPair::generate().unwrap();
+    let verifier = Ed25519phVerifier::from(&key_pair);
+
+    let context = [7; MAX_SIGNATURE_CONTEXT_LEN];
+    let sig = key_pair.sign_ph(MESSAGE, &context).unwrap();
+    verifier
+        .verify_with_context(MESSAGE, &context, sig.as_ref())
+        .unwrap();
+
+    let context = [7; MAX_SIGNATURE_CONTEXT_LEN + 1];
+    assert!(key_pair.sign_ph(MESSAGE, &context).is_err());
+    assert!(key_pair.sign_ph_digest(&digest, &context).is_err());
+    assert!(verifier
+        .verify_with_context(MESSAGE, &context, sig.as_ref())
+        .is_err());
+    assert!(verifier
+        .verify_digest_with_context(&digest, &context, sig.as_ref())
+        .is_err());
+}
+
+#[test]
+fn test_ed25519ph_digest_algorithm() {
+    const MESSAGE: &[u8] = b"hello, world";
+
+    let key_pair = Ed25519KeyPair::generate().unwrap();
+    let verifier = Ed25519phVerifier::from(&key_pair);
+    let sig = key_pair.sign_ph(MESSAGE, b"").unwrap();
+
+    // SHA3-512 digests have the same length as SHA-512 digests.
+    for algorithm in [&digest::SHA256, &digest::SHA3_512] {
+        let digest = digest::digest(algorithm, MESSAGE);
+        assert!(key_pair.sign_ph_digest(&digest, b"").is_err());
+        assert!(verifier.verify_digest(&digest, sig.as_ref()).is_err());
+    }
+
+    let digest = digest::digest(&digest::SHA512, MESSAGE);
+    let digest = digest::Digest::import_less_safe(digest.as_ref(), &digest::SHA512).unwrap();
+    assert_eq!(
+        sig.as_ref(),
+        key_pair.sign_ph_digest(&digest, b"").unwrap().as_ref()
+    );
+    verifier.verify_digest(&digest, sig.as_ref()).unwrap();
+}
+
+#[test]
+fn test_ed25519ph_x509_public_key() {
+    const MESSAGE: &[u8] = b"hello, world";
+
+    let key_pair = Ed25519KeyPair::generate().unwrap();
+    let der = key_pair.public_key().as_der().unwrap();
+    let sig = key_pair.sign_ph(MESSAGE, b"").unwrap();
+
+    UnparsedPublicKey::new(&ED25519PH, der.as_ref())
+        .verify(MESSAGE, sig.as_ref())
+        .unwrap();
+    assert!(ParsedPublicKey::new(&ED25519PH, [0; 31]).is_err());
+
+    assert_eq!(
+        format!(
+            "Ed25519phVerifier {{ public_key: \"{}\" }}",
+            test::to_hex(key_pair.public_key())
+        ),
+        format!("{:?}", Ed25519phVerifier::from(&key_pair))
+    );
 }

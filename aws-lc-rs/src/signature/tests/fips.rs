@@ -9,8 +9,8 @@ use crate::rand::SystemRandom;
 use crate::rsa::KeySize;
 use crate::signature::{
     EcdsaCurve, EcdsaKeyPair, EcdsaSignatureFormat, EcdsaSigningAlgorithm,
-    EcdsaVerificationAlgorithm, Ed25519KeyPair, EdDSAParameters, KeyPair, RsaKeyPair,
-    RsaParameters, RsaPssSaltLength, RsaSignatureEncoding, RsaSignaturePadding,
+    EcdsaVerificationAlgorithm, Ed25519KeyPair, Ed25519phVerifier, EdDSAParameters, KeyPair,
+    RsaKeyPair, RsaParameters, RsaPssSaltLength, RsaSignatureEncoding, RsaSignaturePadding,
     VerificationAlgorithm, ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_ASN1_SIGNING,
     ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P256_SHA384_ASN1,
     ECDSA_P384_SHA256_ASN1, ECDSA_P384_SHA384_ASN1, ECDSA_P384_SHA384_ASN1_SIGNING,
@@ -302,6 +302,42 @@ fn ed25519() {
         FipsServiceStatus::Approved
     )
     .unwrap();
+}
+
+#[test]
+fn ed25519ph() {
+    let msg = TEST_MESSAGE.as_bytes();
+    let digest = digest::digest(&digest::SHA512, msg);
+    let key_pair = Ed25519KeyPair::generate().unwrap();
+
+    for context in [&b""[..], b"context"] {
+        let signature = assert_fips_status_indicator!(
+            key_pair.sign_ph(msg, context),
+            FipsServiceStatus::Approved
+        )
+        .unwrap();
+
+        let digest_signature = assert_fips_status_indicator!(
+            key_pair.sign_ph_digest(&digest, context),
+            FipsServiceStatus::Approved
+        )
+        .unwrap();
+        assert_eq!(signature.as_ref(), digest_signature.as_ref());
+
+        let verifier = Ed25519phVerifier::from(&key_pair);
+
+        assert_fips_status_indicator!(
+            verifier.verify_with_context(msg, context, signature.as_ref()),
+            FipsServiceStatus::Approved
+        )
+        .unwrap();
+
+        assert_fips_status_indicator!(
+            verifier.verify_digest_with_context(&digest, context, signature.as_ref()),
+            FipsServiceStatus::Approved
+        )
+        .unwrap();
+    }
 }
 
 macro_rules! ecdsa_verify {
